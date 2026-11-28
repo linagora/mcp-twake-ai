@@ -1,0 +1,5 @@
+# Inscrit ce dépôt au bot auto-js-pr (mises à jour de dépendances vulnérables).
+#
+# Tests vitest autonomes (serveurs simulés, aucun .env ni serveur réel) : le
+# bot détecte et lance les scripts `build, typecheck et test`.
+{}
