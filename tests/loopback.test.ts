@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { waitForCallback } from '../src/loopback.js';
 
@@ -30,6 +30,27 @@ describe('waitForCallback', () => {
     expect(result.code).toBe('abc');
     expect(result.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
     expect(page).toContain('signed in');
+  });
+
+  it("closes a browser's spare connection when it is done, so the command can exit", async () => {
+    // Chromium browsers open a spare connection to the page's host and may send nothing on it
+    let spare!: Socket;
+    let closed!: Promise<void>;
+    const result = await waitForCallback({
+      ports: [0],
+      state: 'S1',
+      timeoutMs: 5_000,
+      onListening: async (redirectUri) => {
+        const port = Number(new URL(redirectUri).port);
+        spare = connect(port, '127.0.0.1');
+        closed = new Promise((resolve) => spare.once('close', () => resolve()));
+        await new Promise((resolve) => spare.once('connect', resolve));
+        const response = await fetch(`${redirectUri}?code=abc&state=S1`);
+        expect(await response.text()).toContain('signed in');
+      },
+    });
+    expect(result.code).toBe('abc');
+    await expect(Promise.race([closed.then(() => 'closed'), new Promise((r) => setTimeout(() => r('still open'), 2_000))])).resolves.toBe('closed');
   });
 
   it('ignores a callback with another state and keeps waiting for the right one', async () => {
