@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- `login` and `setup` exit as soon as they are done: a Chromium browser (Chrome, Edge, Dia…) keeps a spare connection to the sign-in page's local server without sending anything on it, and that connection kept the command running after its last message, until Ctrl+C. Every connection is now closed once the browser has its page.
+
 ## [0.4.2] - 2026-12-04
 
 ### Changed

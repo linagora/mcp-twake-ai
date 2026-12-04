@@ -50,11 +50,12 @@ export async function waitForCallback(options: LoopbackOptions): Promise<Callbac
     if (error || !code) {
       html(400, 'Sign-in was not completed');
       const reason = url.searchParams.get('error_description') ?? error ?? `no ${options.param ?? 'code'} in the answer`;
-      settle.reject(new TwakeAiError('login_cancelled', `Sign-in was not completed: ${reason}.`));
+      // once the page is sent: every connection is closed next
+      res.once('finish', () => settle.reject(new TwakeAiError('login_cancelled', `Sign-in was not completed: ${reason}.`)));
       return;
     }
     html(200, 'You are signed in to Twake.ai');
-    settle.resolve({ code, redirectUri });
+    res.once('finish', () => settle.resolve({ code, redirectUri }));
   });
 
   const port = await listenOnFirstFreePort(server, options.ports);
@@ -69,7 +70,9 @@ export async function waitForCallback(options: LoopbackOptions): Promise<Callbac
   } finally {
     clearTimeout(timer);
     server.close();
-    server.closeIdleConnections();
+    // all of them: a Chromium browser keeps a spare connection open without a request, which is never idle and would
+    // keep this process alive after the command is done
+    server.closeAllConnections();
   }
 }
 
