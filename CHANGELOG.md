@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-04
+
+### Changed
+
+- The servers are pinned to mcp-twake-mail 4.5.1, mcp-twake-drive 0.5.1 and mcp-twake-chat 0.7.2 (the others are unchanged). mcp-twake-chat no longer installs the unused `sqlite3` (and with it `node-gyp` and a vulnerable `tar`), and on Windows a start racing another one is refused with exit code 75 instead of failing; mcp-twake-drive moves to cozy-client 62; mcp-twake-mail no longer logs an error for each action `approve_batch` describes.
+
 ## [0.4.1] - 2026-12-04
 
 ### Changed
