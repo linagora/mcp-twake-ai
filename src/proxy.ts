@@ -272,7 +272,7 @@ class Relay {
     // server may have gone since the last one, and another account of this machine listen on its port
     const endpoint = new URL(url);
     endpoint.search = '';
-    if (!(await proves(endpoint.href, token))) throw new NotOurServer(endpoint.href);
+    if (!(await proves({ url: endpoint.href }, token))) throw new NotOurServer(endpoint.href);
     const response = await fetch(url, init);
     const id = requestIdOf(init);
     if (id === undefined || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;

@@ -150,7 +150,7 @@ const accountOf = (d: Pick<SharedChatDeps, 'uid'>) => d.uid ?? process.getuid?.(
  * anywhere), then answers a JSON-RPC ping sent with the token.
  */
 export async function answers(server: SharedServer): Promise<boolean> {
-  if (!(await proves(server.url, server.token, { pid: server.pid }))) return false;
+  if (!(await proves(server, server.token, { pid: server.pid }))) return false;
   try {
     const r = await fetch(server.url, {
       method: 'POST',
@@ -274,7 +274,7 @@ async function start(agent: string, files: ReturnType<typeof sharedChatFiles>, d
 
 /** POST /mcp/shutdown, only to a server that proved it holds the token. */
 async function stopServer(server: SharedServer): Promise<boolean> {
-  if (!(await proves(server.url, server.token, { pid: server.pid }))) return false;
+  if (!(await proves(server, server.token, { pid: server.pid }))) return false;
   try {
     const r = await fetch(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` }, signal: AbortSignal.timeout(PING_MS), redirect: 'error' });
     return r.status === 202;
@@ -296,7 +296,7 @@ export async function stopSharedChat(agent: string, d: Pick<SharedChatDeps, 'pat
   const { state, refused } = await trustedState(files, accountOf(d));
   if (refused) throw new TwakeAiError('insecure_file', `${files.state} is not to be trusted (${refused}): nothing was stopped. Remove it, then run this command again.`);
   if (!state) return 'none';
-  const found = await probe(state.url, state.token, { pid: state.pid });
+  const found = await probe(state, state.token, { pid: state.pid });
   if (found === 'gone') {
     // the server removes its state file before it leaves its port: a refused port, or another program on it, means it
     // is gone (killed, crashed, the computer stopped). Its file goes, unless a newer server wrote its own meanwhile.
