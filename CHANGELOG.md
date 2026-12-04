@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-04
+
+### Changed
+
+- The servers are pinned to mcp-twake-mail 4.5.0 and mcp-twake-chat 0.7.1 (the others are unchanged). mcp-twake-mail makes its JMAP calls through jmap-client-ts and, when the server answers 401, runs `mcp-twake-ai token mail` again and retries once; its approval prompts name the account. mcp-twake-chat 0.7.1 announces its real version (0.7.0 said 0.6.1).
+
 ## [0.4.0] - 2026-11-20
 
 ### Changed
