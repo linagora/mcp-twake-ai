@@ -5,6 +5,7 @@ import { CATALOG } from './catalog.js';
 import { TwakeAiError } from './errors.js';
 import { entryPoint, serverDir } from './installer.js';
 import type { AppPaths } from './paths.js';
+import { endpointFetch, type Endpoint } from './endpoint.js';
 import { probe, proves } from './proof.js';
 
 /**
@@ -12,6 +13,8 @@ import { probe, proves } from './proof.js';
  * (one process per device), publishes server.json once it listens, and stops on POST /mcp/shutdown or once idle: this
  * module only finds it, starts it, and asks it to stop. It never signals a process it did not start in this command,
  * and never sends the token to what listens on the server's port before it proved it holds that token (proof.ts).
+ * On Linux and macOS with mcp-twake-chat 0.8.0, the server listens on a Unix socket in the agent's folder instead
+ * (spec shared-chat-socket): no other account can reach it, nor take its address.
  */
 const READY_MS = 5 * 60_000;
 const PING_MS = 2000;
@@ -22,7 +25,7 @@ const STORE_IN_USE = 75;
 const RETRY_MS = 1000;
 const RETRY_MAX_MS = 15_000;
 
-export interface SharedServer {
+export interface SharedServer extends Endpoint {
   url: string;
   token: string;
   pid: number;
@@ -45,32 +48,50 @@ export interface SharedChatDeps {
   uid?: number;
 }
 
-export function sharedChatFiles(paths: AppPaths, agent: string): { dir: string; state: string; log: string } {
+/** sun_path holds 104 bytes on macOS and 108 on Linux: beyond this, the server stays on TCP */
+export const MAX_SOCKET_PATH = 100;
+/** what a version 2 state file gives as the URL: the socket is the address */
+const SOCKET_URL = 'http://localhost/mcp';
+
+export function sharedChatFiles(paths: AppPaths, agent: string): { dir: string; state: string; log: string; socket: string } {
   const dir = join(paths.dataDir, 'chat', agent);
-  return { dir, state: join(dir, 'server.json'), log: join(dir, 'server.log') };
+  return { dir, state: join(dir, 'server.json'), log: join(dir, 'server.log'), socket: join(dir, 'server.sock') };
 }
 
-/** What turns mcp-twake-chat into the agent's shared server (spec §3.1), on top of serviceEnv('chat', agent). */
-export function sharedChatEnv(paths: AppPaths, agent: string): Record<string, string> {
-  return {
-    MCP_TRANSPORT: 'http',
-    MCP_HTTP_HOST: '127.0.0.1',
-    MCP_HTTP_PORT: '0',
-    MCP_HTTP_STATE_FILE: sharedChatFiles(paths, agent).state,
-    MCP_HTTP_EXIT_WHEN_IDLE_MS: '600000',
-  };
+/** The agent's socket when its server can use one (spec shared-chat-socket §4.1): not Windows, Chat level 2, a short path. */
+export function sharedChatSocket(paths: AppPaths, agent: string, level: number, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (platform === 'win32' || level < 2) return undefined;
+  const socket = sharedChatFiles(paths, agent).socket;
+  return Buffer.byteLength(socket) <= MAX_SOCKET_PATH ? socket : undefined;
 }
 
-/** mcp-twake-chat 0.7.0 and later declare `"twake": { "sharedHttp": 1 }`: older ones keep running over stdio. */
-export async function supportsSharedHttp(paths: AppPaths): Promise<boolean> {
+/**
+ * What turns mcp-twake-chat into the agent's shared server (spec §3.1), on top of serviceEnv('chat', agent): on its Unix
+ * socket when it can use one, else on a loopback port the system picks.
+ */
+export function sharedChatEnv(paths: AppPaths, agent: string, level = 1, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const socket = sharedChatSocket(paths, agent, level, platform);
+  const common = { MCP_TRANSPORT: 'http', MCP_HTTP_STATE_FILE: sharedChatFiles(paths, agent).state, MCP_HTTP_EXIT_WHEN_IDLE_MS: '600000' };
+  return socket ? { ...common, MCP_HTTP_SOCKET: socket } : { ...common, MCP_HTTP_HOST: '127.0.0.1', MCP_HTTP_PORT: '0' };
+}
+
+/**
+ * What mcp-twake-chat declares: 1 (0.7.0, the shared mode over TCP), 2 (0.8.0, and its Unix socket); 0 without the shared
+ * mode, which older ones keep running over stdio.
+ */
+export async function sharedHttpLevel(paths: AppPaths): Promise<number> {
   const pkg = CATALOG.chat;
   try {
     const json = JSON.parse(await readFile(join(serverDir(paths, pkg.name), 'node_modules', pkg.name, 'package.json'), 'utf8')) as { twake?: { sharedHttp?: unknown } };
     const level = json.twake?.sharedHttp;
-    return typeof level === 'number' && level >= 1;
+    return typeof level === 'number' && level >= 1 ? level : 0;
   } catch {
-    return false;
+    return 0;
   }
+}
+
+export async function supportsSharedHttp(paths: AppPaths): Promise<boolean> {
+  return (await sharedHttpLevel(paths)) >= 1;
 }
 
 /** http://127.0.0.1:<port>/mcp or http://localhost:<port>/mcp: what the shared mode publishes, and where the token may go. */
@@ -93,11 +114,20 @@ function loopbackEndpoint(url: string): boolean {
   }
 }
 
-function parseState(text: string): (SharedServer & { url: string }) | undefined {
+function parseState(text: string): SharedServer | undefined {
   try {
     const s = JSON.parse(text) as Partial<SharedServer> & { version?: number };
-    if (s.version !== 1 || typeof s.url !== 'string' || typeof s.token !== 'string' || typeof s.pid !== 'number' || typeof s.deviceId !== 'string') return undefined;
-    return { url: s.url, token: s.token, pid: s.pid, deviceId: s.deviceId, ...(typeof s.startedAt === 'string' ? { startedAt: s.startedAt } : {}) };
+    if ((s.version !== 1 && s.version !== 2) || typeof s.url !== 'string' || typeof s.token !== 'string' || typeof s.pid !== 'number' || typeof s.deviceId !== 'string') return undefined;
+    // version 2: the server listens on the socket it names (mcp-twake-chat 0.8.0)
+    if (s.version === 2 && typeof s.socket !== 'string') return undefined;
+    return {
+      url: s.url,
+      token: s.token,
+      pid: s.pid,
+      deviceId: s.deviceId,
+      ...(s.version === 2 ? { socket: s.socket } : {}),
+      ...(typeof s.startedAt === 'string' ? { startedAt: s.startedAt } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -139,6 +169,20 @@ async function trustedState(files: ReturnType<typeof sharedChatFiles>, uid: numb
   }
   const state = parseState(await readFile(files.state, 'utf8').catch(() => ''));
   if (!state) return {};
+  if (state.socket !== undefined) {
+    // only the socket of this agent, computed here: never a path the file brings from elsewhere
+    if (state.socket !== files.socket) return { refused: 'its socket is not the one of this agent' };
+    if (state.url !== SOCKET_URL) return { refused: `its address is not ${SOCKET_URL}` };
+    if (posix) {
+      const found = await lstat(state.socket).catch((error: unknown) => {
+        if (notFound(error)) return undefined;
+        throw error;
+      });
+      // a missing socket: the server is gone (answers() says so), not an intruder
+      if (found && (!found.isSocket() || (uid !== undefined && found.uid !== uid))) return { refused: 'its socket is not a socket of this account' };
+    }
+    return { state };
+  }
   if (!loopbackEndpoint(state.url)) return { refused: 'its address is not a loopback address of this computer' };
   return { state };
 }
@@ -152,7 +196,8 @@ const accountOf = (d: Pick<SharedChatDeps, 'uid'>) => d.uid ?? process.getuid?.(
 export async function answers(server: SharedServer): Promise<boolean> {
   if (!(await proves(server, server.token, { pid: server.pid }))) return false;
   try {
-    const r = await fetch(server.url, {
+    // the token goes the way the proof came: through the socket, when the server listens on one
+    const r = await endpointFetch(server)(server.url, {
       method: 'POST',
       headers: { authorization: `Bearer ${server.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 'twake-ai-ping', method: 'ping' }),
@@ -276,7 +321,7 @@ async function start(agent: string, files: ReturnType<typeof sharedChatFiles>, d
 async function stopServer(server: SharedServer): Promise<boolean> {
   if (!(await proves(server, server.token, { pid: server.pid }))) return false;
   try {
-    const r = await fetch(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` }, signal: AbortSignal.timeout(PING_MS), redirect: 'error' });
+    const r = await endpointFetch(server)(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` }, signal: AbortSignal.timeout(PING_MS), redirect: 'error' });
     return r.status === 202;
   } catch {
     return false;
@@ -284,10 +329,10 @@ async function stopServer(server: SharedServer): Promise<boolean> {
 }
 
 /** What `status` shows: the agent's shared server, when its state file is trusted and it answers. */
-export async function sharedChatStatus(agent: string, d: Pick<SharedChatDeps, 'paths' | 'uid'>): Promise<{ pid: number; deviceId: string; startedAt?: string } | undefined> {
+export async function sharedChatStatus(agent: string, d: Pick<SharedChatDeps, 'paths' | 'uid'>): Promise<{ pid: number; deviceId: string; startedAt?: string; socket?: string } | undefined> {
   const { state } = await trustedState(sharedChatFiles(d.paths, agent), accountOf(d)).catch(() => ({ state: undefined }));
   if (!state || !(await answers(state))) return undefined;
-  return { pid: state.pid, deviceId: state.deviceId, startedAt: state.startedAt };
+  return { pid: state.pid, deviceId: state.deviceId, startedAt: state.startedAt, ...(state.socket ? { socket: state.socket } : {}) };
 }
 
 /** Stops the agent's shared server by its route (spec §3.3): logout, uninstall and login --chat. */

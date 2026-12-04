@@ -14,6 +14,8 @@ export interface ProxyOptions {
   url: string;
   /** the backend's bearer token, read from its 0600 file */
   token: string;
+  /** the backend's Unix socket, when it listens on one (Linux, macOS) */
+  socket?: string;
   /** what the relay calls itself when it has to open a session before the agent said anything */
   name: string;
   version: string;
@@ -25,7 +27,7 @@ export interface ProxyOptions {
    * where the shared server is now, once ours stopped answering (stopped by `login --chat`, a crash, the watchdog):
    * found, or started, as `run` did at first. When it fails, the relay ends and `run` exits, so the agent starts it again
    */
-  reconnect?: () => Promise<{ url: string; token: string }>;
+  reconnect?: () => Promise<{ url: string; token: string; socket?: string }>;
   /** where to say what the relay cannot pass on; never stdout, which carries JSON-RPC */
   log?: (line: string) => void;
 }

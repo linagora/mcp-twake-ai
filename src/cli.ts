@@ -758,7 +758,7 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
       healthy &&= chat.ok;
       io.stdout(`  ${mark(chat)} Twake Chat (${name}): ${chat.detail}\n`);
       const shared = await sharedChatStatus(name, { paths: d.paths });
-      if (shared) io.stdout(`    shared server: pid ${shared.pid}, up since ${shared.startedAt ?? '?'}, device ${shared.deviceId}\n`);
+      if (shared) io.stdout(`    shared server: pid ${shared.pid}, up since ${shared.startedAt ?? '?'}, device ${shared.deviceId}${shared.socket ? `, socket ${shared.socket}` : ''}\n`);
     }
   }
   return healthy ? 0 : 1;
