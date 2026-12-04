@@ -145,6 +145,20 @@ describe('the shared Chat server of an agent', () => {
     expect(await losers()).toBeGreaterThanOrEqual(2);
   });
 
+  it('starts one server for three clients that start together, while the winning start is slow to take the lock', { timeout: 60_000 }, async () => {
+    const { paths, files } = await setup();
+    const slow = { extra: { FAKE_LOCK_WRITE_DELAY_MS: '500' } };
+    const three = await Promise.all([1, 2, 3].map(() => enterSharedChat(AGENT, sharedDeps(paths, slow))));
+    expect(new Set(three.map((s) => s.pid)).size).toBe(1);
+    // the others found the store locked and went with 75: none took a lock still being written for a stale one, and
+    // started a second server on the same store (#40)
+    const count = async (pattern: RegExp) => (await readFile(files.log, 'utf8')).match(pattern)?.length ?? 0;
+    await until(async () => (await count(/already used by process/g)) >= 2, 10_000).catch(() => {});
+    expect(await count(/already used by process/g)).toBeGreaterThanOrEqual(2);
+    expect(await count(/fake-chat ready/g)).toBe(1);
+    expect(await lockPid(paths)).toBe(three[0].pid);
+  });
+
   it('joins the winner as soon as it proves itself, while its own losing start is still going', { timeout: 30_000 }, async () => {
     const { paths } = await setup();
     const winner = enterSharedChat(AGENT, sharedDeps(paths, { extra: { FAKE_SYNC_MS: '1500' } }));

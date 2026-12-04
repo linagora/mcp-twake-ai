@@ -19,7 +19,7 @@ const sdk = (module: string) => pathToFileURL(join(fileURLToPath(new URL('../../
  * SIGTERM or SIGINT is written into signals.log next to the state file before it stops.
  */
 export const FAKE_HTTP_MCP = `import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { McpServer } from '${sdk('server/mcp.js')}';
@@ -34,7 +34,16 @@ if (stateFile) {
   lockFile = join(store, '.lock');
   for (let attempt = 0; ; attempt++) {
     try {
-      writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+      // as mcp-twake-chat: the lock is created whole, its pid in it (a hard link to a complete file), never seen empty
+      const temporary = lockFile + '.' + process.pid + '.tmp';
+      writeFileSync(temporary, String(process.pid));
+      // FAKE_LOCK_WRITE_DELAY_MS: a start slow to take the lock (a busy machine)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_LOCK_WRITE_DELAY_MS ?? 0));
+      try {
+        linkSync(temporary, lockFile);
+      } finally {
+        unlinkSync(temporary);
+      }
       break;
     } catch (error) {
       if (error.code !== 'EEXIST' || attempt > 0) throw error;
