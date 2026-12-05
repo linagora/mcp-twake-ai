@@ -8,7 +8,7 @@ import { checkAgentId } from './grants.js';
 import { entryPoint } from './installer.js';
 import type { AppPaths } from './paths.js';
 import { proxyShared } from './proxy.js';
-import { enterSharedChat, sharedChatEnv, supportsSharedHttp, type SharedChatDeps } from './shared-chat.js';
+import { enterSharedChat, sharedChatEnv, sharedHttpLevel, type SharedChatDeps } from './shared-chat.js';
 
 export interface LaunchDeps {
   paths: AppPaths;
@@ -37,7 +37,8 @@ export async function runService(service: ServiceId, agent: string, deps: Launch
   checkAgentId(agent);
   const config = await requireConfig(deps.paths);
   const ctx = (c: typeof config) => ({ config: c, paths: deps.paths, nodePath: deps.nodePath, cliPath: deps.cliPath, platform: deps.platform, language: deps.language, timezone: deps.timezone });
-  if (service === 'chat' && (await supportsSharedHttp(deps.paths))) return runSharedChat(agent, deps, ctx);
+  const level = service === 'chat' ? await sharedHttpLevel(deps.paths) : 0;
+  if (level >= 1) return runSharedChat(agent, deps, ctx, level);
   const built = serviceEnv(service, agent, ctx(config));
   // what the agent's environment already sets wins (spec §9)
   const env = { ...built, ...deps.env };
@@ -64,7 +65,12 @@ export async function runService(service: ServiceId, agent: string, deps: Launch
  * `run chat` with a mcp-twake-chat that has the shared mode (spec shared-chat §3): this client joins the agent's one
  * server, started by the first client, and relays its stdio to it until the agent closes it.
  */
-async function runSharedChat(agent: string, deps: LaunchDeps, ctx: (config: NonNullable<Awaited<ReturnType<typeof loadConfig>>>) => Parameters<typeof serviceEnv>[2]): Promise<number> {
+async function runSharedChat(
+  agent: string,
+  deps: LaunchDeps,
+  ctx: (config: NonNullable<Awaited<ReturnType<typeof loadConfig>>>) => Parameters<typeof serviceEnv>[2],
+  level: number,
+): Promise<number> {
   // the server serves every client of the agent alike: what one client's environment says about Chat is left out
   const own: Record<string, string> = {};
   const ignored: string[] = [];
@@ -81,7 +87,7 @@ async function runSharedChat(agent: string, deps: LaunchDeps, ctx: (config: NonN
     env: deps.env,
     nodePath: deps.nodePath,
     // read again at each entry: login --chat may have given the agent another device meanwhile
-    buildEnv: async () => ({ ...own, ...serviceEnv('chat', agent, ctx(await requireConfig(deps.paths))), ...sharedChatEnv(deps.paths, agent) }),
+    buildEnv: async () => ({ ...own, ...serviceEnv('chat', agent, ctx(await requireConfig(deps.paths))), ...sharedChatEnv(deps.paths, agent, level) }),
     deviceId: async () => (await requireConfig(deps.paths)).chat?.[agent]?.deviceId ?? '',
     stderr: (text) => void process.stderr.write(text),
   };
@@ -89,11 +95,12 @@ async function runSharedChat(agent: string, deps: LaunchDeps, ctx: (config: NonN
   return proxyShared({
     url: first.url,
     token: first.token,
+    socket: first.socket,
     name: CATALOG.chat.name,
     version: CATALOG.chat.version,
     reconnect: async () => {
       const next = await enterSharedChat(agent, shared);
-      return { url: next.url, token: next.token };
+      return { url: next.url, token: next.token, socket: next.socket };
     },
     log: (line) => void process.stderr.write(`mcp-twake-ai: ${line}\n`),
   });

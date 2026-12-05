@@ -20,3 +20,10 @@ export async function tempPaths(): Promise<{ root: string; paths: AppPaths }> {
   const root = await tempDir();
   return { root, paths: appPaths({ platform: process.platform, env: { TWAKE_AI_HOME: root }, home: root }) };
 }
+
+/** Paths under /tmp: a socket path must stay under 100 bytes, and macOS's tmpdir() is long (Windows: tmpdir()). */
+export async function shortTempPaths(): Promise<{ root: string; paths: AppPaths }> {
+  const root = await mkdtemp(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'tai-'));
+  created.push(root);
+  return { root, paths: appPaths({ platform: process.platform, env: { TWAKE_AI_HOME: root }, home: root }) };
+}

@@ -20,7 +20,7 @@ export const CATALOG: Record<ServiceId, McpPackage> = {
   mail: { name: 'mcp-twake-mail', version: '4.5.1', approval: 'JMAP' },
   dav: { name: 'mcp-twake-dav', version: '4.3.0', approval: 'DAV' },
   drive: { name: 'mcp-twake-drive', version: '0.5.1', approval: 'TWAKE_DRIVE' },
-  chat: { name: 'mcp-twake-chat', version: '0.7.2', approval: 'MATRIX' },
+  chat: { name: 'mcp-twake-chat', version: '0.8.0', approval: 'MATRIX' },
   space: { name: 'mcp-twake-space', version: '0.3.0', approval: 'TWAKE_SPACE' },
   project: { name: 'mcp-twake-project', version: '0.3.0', approval: 'TWAKE_PROJECT' },
 };

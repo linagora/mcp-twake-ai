@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- On Linux and macOS, with mcp-twake-chat 0.8.0 and later, an agent's shared Twake Chat server listens on a Unix socket in the agent's folder instead of a loopback TCP port: no other account of the computer can reach it, nor take its address once it stopped. mcp-twake-ai checks that the socket is the agent's own, of this account, and still proves the server holds its token. Windows, an older mcp-twake-chat, and a socket path longer than 100 bytes keep loopback TCP; a server still on TCP after an update is joined until it stops. `status` shows the socket. New dependency: undici 7.30.2.
+- The Twake Chat server is pinned to mcp-twake-chat 0.8.0, which listens on that socket (the others are unchanged).
+
 ## [0.4.3] - 2026-12-04
 
 ### Fixed

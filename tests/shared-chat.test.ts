@@ -7,17 +7,18 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { createHmac } from 'node:crypto';
-import { chmod, readdir, readFile, stat, symlink, writeFile, mkdir } from 'node:fs/promises';
+import { chmod, lstat, readdir, readFile, stat, symlink, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { journalFile } from '../src/journal.js';
 import type { AppPaths } from '../src/paths.js';
-import { enterSharedChat, sharedChatFiles, stopSharedChat, supportsSharedHttp } from '../src/shared-chat.js';
+import { appPaths } from '../src/paths.js';
+import { enterSharedChat, sharedChatEnv, sharedChatFiles, sharedChatSocket, sharedChatStatus, sharedHttpLevel, stopSharedChat, supportsSharedHttp } from '../src/shared-chat.js';
 import { FAKE_HTTP_MCP } from './helpers/fake-http-mcp.js';
 import { installFakeMcp } from './helpers/fake-mcp.js';
 import { AGENT, sharedDeps } from './helpers/shared-chat-deps.js';
-import { tempPaths } from './helpers/tmp.js';
+import { shortTempPaths, tempPaths } from './helpers/tmp.js';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const SHARED = { twake: { commandLine: 1, sharedHttp: 1 } };
@@ -462,3 +463,109 @@ describe('a state file mcp-twake-ai does not trust', () => {
     expect(like.seen).toEqual([]);
   });
 });
+
+const SOCKETED = { twake: { commandLine: 1, sharedHttp: 2 } };
+
+async function setupSocket(script = FAKE_HTTP_MCP) {
+  const { root, paths } = await shortTempPaths();
+  used.push(paths);
+  await installFakeMcp(paths, 'chat', script, undefined, SOCKETED);
+  return { root, paths, files: sharedChatFiles(paths, AGENT) };
+}
+
+describe('the environment of the shared server', () => {
+  it('asks for the socket on Linux and macOS with a level-2 Chat, and TCP otherwise', async () => {
+    const { paths } = await shortTempPaths();
+    const files = sharedChatFiles(paths, AGENT);
+    expect(sharedChatEnv(paths, AGENT, 2, 'linux')).toMatchObject({ MCP_TRANSPORT: 'http', MCP_HTTP_SOCKET: files.socket, MCP_HTTP_STATE_FILE: files.state });
+    expect(sharedChatEnv(paths, AGENT, 2, 'linux').MCP_HTTP_PORT).toBeUndefined();
+    expect(sharedChatEnv(paths, AGENT, 2, 'win32')).toMatchObject({ MCP_HTTP_HOST: '127.0.0.1', MCP_HTTP_PORT: '0' });
+    expect(sharedChatEnv(paths, AGENT, 1, 'linux').MCP_HTTP_SOCKET).toBeUndefined();
+    const long = appPaths({ platform: 'linux', env: { TWAKE_AI_HOME: `/tmp/${'x'.repeat(80)}` }, home: '/tmp' });
+    expect(sharedChatSocket(long, AGENT, 2, 'linux')).toBeUndefined();
+    expect(sharedChatEnv(long, AGENT, 2, 'linux').MCP_HTTP_PORT).toBe('0');
+  });
+
+  it('reads the level a mcp-twake-chat declares', async () => {
+    const { paths } = await setupSocket();
+    expect(await sharedHttpLevel(paths)).toBe(2);
+    await installFakeMcp(paths, 'chat', FAKE_HTTP_MCP, undefined, SHARED);
+    expect(await sharedHttpLevel(paths)).toBe(1);
+    await installFakeMcp(paths, 'chat', FAKE_HTTP_MCP);
+    expect(await sharedHttpLevel(paths)).toBe(0);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the shared Chat server on its Unix socket', () => {
+  it('starts one server for three clients that start together, with no TCP port', { timeout: 60_000 }, async () => {
+    const { paths, files } = await setupSocket();
+    const three = await Promise.all([1, 2, 3].map(() => enterSharedChat(AGENT, sharedDeps(paths, { socket: true }))));
+    expect(new Set(three.map((s) => s.pid)).size).toBe(1);
+    expect(three[0]).toMatchObject({ url: 'http://localhost/mcp', socket: files.socket });
+    expect((await lstat(files.socket)).isSocket()).toBe(true);
+    expect(await stateOf(files.state)).toMatchObject({ version: 2, socket: files.socket });
+  });
+
+  it('stops it through the socket, and says so in status', { timeout: 30_000 }, async () => {
+    const { paths, files } = await setupSocket();
+    const server = await enterSharedChat(AGENT, sharedDeps(paths, { socket: true }));
+    expect(await sharedChatStatus(AGENT, { paths })).toMatchObject({ pid: server.pid, socket: files.socket });
+    expect(await stopSharedChat(AGENT, { paths })).toBe('stopped');
+    await waitFor(() => !alive(server.pid));
+  });
+
+  it('starts another server when the last one was killed and left its socket and state', { timeout: 60_000 }, async () => {
+    const { paths, files } = await setupSocket();
+    const first = await enterSharedChat(AGENT, sharedDeps(paths, { socket: true }));
+    process.kill(first.pid, 'SIGKILL');
+    await waitFor(() => !alive(first.pid));
+    expect((await lstat(files.socket)).isSocket()).toBe(true);
+    const second = await enterSharedChat(AGENT, sharedDeps(paths, { socket: true }));
+    expect(second.pid).not.toBe(first.pid);
+    expect(await stopSharedChat(AGENT, { paths })).toBe('stopped');
+  });
+
+  it('joins a server still on TCP (state file version 1) after an update', { timeout: 30_000 }, async () => {
+    const { paths } = await setupSocket();
+    const tcp = await enterSharedChat(AGENT, sharedDeps(paths));
+    expect(tcp.socket).toBeUndefined();
+    const joined = await enterSharedChat(AGENT, sharedDeps(paths, { socket: true }));
+    expect(joined.pid).toBe(tcp.pid);
+  });
+
+  it('never talks to a socket a version 2 state brings from elsewhere', { timeout: 30_000 }, async () => {
+    const { paths, files, root } = await setupSocket();
+    // a program listening on another socket, as a state file written by someone else would name it
+    const elsewhere = join(root, 'elsewhere.sock');
+    const seen: string[] = [];
+    const spy = createServer((request, response) => {
+      seen.push(request.url ?? '');
+      response.end('{}');
+    });
+    servers.push(spy);
+    await new Promise<void>((resolve) => spy.listen(elsewhere, resolve));
+    await mkdir(files.dir, { recursive: true, mode: 0o700 });
+    await writeFile(files.state, JSON.stringify({ version: 2, pid: process.pid, socket: elsewhere, url: 'http://localhost/mcp', token: 'f'.repeat(64), deviceId: 'DEVICEONE' }), { mode: 0o600 });
+    const stderr: string[] = [];
+    const server = await enterSharedChat(AGENT, sharedDeps(paths, { socket: true, stderr }));
+    expect(stderr.join('')).toMatch(/not to be trusted \(its socket is not the one of this agent\)/);
+    expect(server.socket).toBe(files.socket);
+    expect(seen).toEqual([]);
+  });
+
+  it('refuses a version 2 state whose socket is a plain file', { timeout: 30_000 }, async () => {
+    const { paths, files } = await setupSocket();
+    await mkdir(files.dir, { recursive: true, mode: 0o700 });
+    await writeFile(files.socket, 'not a socket');
+    await writeFile(files.state, JSON.stringify({ version: 2, pid: process.pid, socket: files.socket, url: 'http://localhost/mcp', token: 'f'.repeat(64), deviceId: 'DEVICEONE' }), { mode: 0o600 });
+    await expect(stopSharedChat(AGENT, { paths })).rejects.toThrow(/its socket is not a socket of this account/);
+  });
+});
+
+async function waitFor(check: () => boolean | Promise<boolean>, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error('waited too long');
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}

@@ -16,7 +16,8 @@ const sdk = (module: string) => pathToFileURL(join(fileURLToPath(new URL('../../
  * by a living pid: "already used by process N" on stderr, exit 75), draws its token, listens on MCP_HTTP_PORT (0) after
  * FAKE_SYNC_MS, then writes the state file (its device is the last segment of MATRIX_STORE_DIR). POST /mcp/shutdown with
  * the token answers 202, removes the state file and exits 0, as MCP_HTTP_EXIT_WHEN_IDLE_MS without a session does; a
- * SIGTERM or SIGINT is written into signals.log next to the state file before it stops.
+ * SIGTERM or SIGINT is written into signals.log next to the state file before it stops. With MCP_HTTP_SOCKET it listens
+ * on that Unix socket instead and writes a version 2 state, as mcp-twake-chat 0.8.0 does.
  */
 export const FAKE_HTTP_MCP = `import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -26,6 +27,7 @@ import { McpServer } from '${sdk('server/mcp.js')}';
 import { StreamableHTTPServerTransport } from '${sdk('server/streamableHttp.js')}';
 
 const stateFile = process.env.MCP_HTTP_STATE_FILE;
+const socket = process.env.MCP_HTTP_SOCKET;
 const here = dirname(stateFile ?? process.env.MCP_HTTP_TOKEN_FILE);
 let lockFile;
 if (stateFile) {
@@ -103,8 +105,8 @@ function newServer() {
   mcp.registerTool('sessions', { description: 'how many sessions are open' }, async () => text({ sessions: sessions.size }));
   mcp.registerTool('pause', { description: 'stop listening for a moment, then listen again on the same port' }, async () => {
     setTimeout(() => {
-      const port = http.address().port;
-      http.close(() => setTimeout(() => http.listen(port, process.env.MCP_HTTP_HOST), 1_500));
+      const port = socket ? 0 : http.address().port;
+      http.close(() => setTimeout(() => (socket ? http.listen(socket) : http.listen(port, process.env.MCP_HTTP_HOST)), 1_500));
       http.closeAllConnections();
     }, 100);
     return text({ paused: true });
@@ -130,7 +132,7 @@ const http = createServer(async (req, res) => {
   // as mcp-twake-chat 0.7.0: the server proves it holds the token, without it
   if (req.method === 'GET' && req.url?.startsWith('/mcp/proof?')) {
     const nonce = new URL(req.url, 'http://localhost').searchParams.get('nonce') ?? '';
-    const proof = createHmac('sha256', token).update('twake-chat-proof:' + nonce + ':' + http.address().port).digest('hex');
+    const proof = createHmac('sha256', token).update('twake-chat-proof:' + nonce + ':' + (socket ?? http.address().port)).digest('hex');
     return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ proof, pid: process.pid }));
   }
   if (req.headers.authorization !== 'Bearer ' + token) return void res.writeHead(401).end();
@@ -169,18 +171,26 @@ const http = createServer(async (req, res) => {
 });
 // FAKE_SYNC_MS: the Matrix sign-in and first sync the real server goes through before it listens
 setTimeout(
-  () =>
-    http.listen(Number(process.env.MCP_HTTP_PORT), process.env.MCP_HTTP_HOST, () => {
+  () => {
+    const ready = () => {
       if (stateFile) {
-        const port = http.address().port;
-        const state = { version: 1, pid: process.pid, url: 'http://127.0.0.1:' + port + '/mcp', token, userId: process.env.MATRIX_USER_ID ?? '', deviceId: basename(process.env.MATRIX_STORE_DIR), serverVersion: 'fake', startedAt: new Date().toISOString() };
+        const common = { pid: process.pid, token, userId: process.env.MATRIX_USER_ID ?? '', deviceId: basename(process.env.MATRIX_STORE_DIR), serverVersion: 'fake', startedAt: new Date().toISOString() };
+        const state = socket ? { version: 2, socket, url: 'http://localhost/mcp', ...common } : { version: 1, url: 'http://127.0.0.1:' + http.address().port + '/mcp', ...common };
         mkdirSync(dirname(stateFile), { recursive: true });
         const temporary = stateFile + '.' + process.pid + '.tmp';
         writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
         renameSync(temporary, stateFile);
       }
       process.stderr.write('fake-chat ready\\n');
-    }),
+    };
+    if (socket) {
+      // as mcp-twake-chat 0.8.0: its store held, a socket a dead server left is replaced
+      try {
+        unlinkSync(socket);
+      } catch {}
+      http.listen(socket, ready);
+    } else http.listen(Number(process.env.MCP_HTTP_PORT), process.env.MCP_HTTP_HOST, ready);
+  },
   Number(process.env.FAKE_SYNC_MS ?? 0),
 );
 const idleMs = Number(process.env.MCP_HTTP_EXIT_WHEN_IDLE_MS ?? 0);

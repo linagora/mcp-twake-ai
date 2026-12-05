@@ -8,7 +8,7 @@ import type { AppPaths } from '../src/paths.js';
 import { sharedChatFiles, stopSharedChat } from '../src/shared-chat.js';
 import { FAKE_HTTP_MCP } from './helpers/fake-http-mcp.js';
 import { FAKE_MCP, installFakeMcp } from './helpers/fake-mcp.js';
-import { tempPaths } from './helpers/tmp.js';
+import { shortTempPaths, tempPaths } from './helpers/tmp.js';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const running: ChildProcessWithoutNullStreams[] = [];
@@ -116,8 +116,8 @@ describe('mcp-twake-ai run chat, with a mcp-twake-chat that has the shared mode'
 
   const chatConfig: TwakeAiConfig = { ...config, chat: { 'claude-code': { userId: '@jdoe:linagora.com', deviceId: 'DEVICEONE' } } };
 
-  async function setupChat(script = FAKE_HTTP_MCP, extra: Record<string, unknown> = { twake: { commandLine: 1, sharedHttp: 1 } }) {
-    const { root, paths } = await tempPaths();
+  async function setupChat(script = FAKE_HTTP_MCP, extra: Record<string, unknown> = { twake: { commandLine: 1, sharedHttp: 1 } }, short = false) {
+    const { root, paths } = short ? await shortTempPaths() : await tempPaths();
     used.push(paths);
     await saveConfig(paths, chatConfig);
     await installFakeMcp(paths, 'chat', script, undefined, extra);
@@ -213,6 +213,36 @@ describe('mcp-twake-ai run chat, with a mcp-twake-chat that has the shared mode'
     const after = await one.whoami();
     expect(after.env.MATRIX_STORE_DIR).toMatch(/DEVICETWO$/);
     expect(after.pid).not.toBe(before.pid);
+    one.close();
+    expect(await one.exited).toBe(0);
+  });
+
+  const LEVEL_2 = { twake: { commandLine: 1, sharedHttp: 2 } };
+
+  it.skipIf(process.platform === 'win32')('two clients share one Chat server on its Unix socket, with no TCP port asked', { timeout: 60_000 }, async () => {
+    const { root, paths } = await setupChat(FAKE_HTTP_MCP, LEVEL_2, true);
+    const [one, two] = await Promise.all([client(root), client(root)]);
+    const [a, b] = await Promise.all([one.whoami(), two.whoami()]);
+    expect(a.pid).toBe(b.pid);
+    expect(a.env.MCP_HTTP_SOCKET).toBe(sharedChatFiles(paths, 'claude-code').socket);
+    expect(a.env.MCP_HTTP_PORT).toBeUndefined();
+    expect(a.env.MCP_HTTP_HOST).toBeUndefined();
+    one.close();
+    two.close();
+    expect(await one.exited).toBe(0);
+    expect(await two.exited).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('moves a connected client to the next server on its socket', { timeout: 60_000 }, async () => {
+    const { root, paths } = await setupChat(FAKE_HTTP_MCP, LEVEL_2, true);
+    const one = await client(root);
+    const before = await one.whoami();
+    await saveConfig(paths, { ...chatConfig, chat: { 'claude-code': { userId: '@jdoe:linagora.com', deviceId: 'DEVICETWO' } } });
+    expect(await stopSharedChat('claude-code', { paths })).toBe('stopped');
+    const after = await one.whoami();
+    expect(after.pid).not.toBe(before.pid);
+    expect(after.env.MATRIX_STORE_DIR).toMatch(/DEVICETWO$/);
+    expect(after.env.MCP_HTTP_SOCKET).toBe(sharedChatFiles(paths, 'claude-code').socket);
     one.close();
     expect(await one.exited).toBe(0);
   });

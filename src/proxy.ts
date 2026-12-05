@@ -1,5 +1,6 @@
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { endpointFetch, refused } from './endpoint.js';
 import { NotOurServer, proves } from './proof.js';
 import { isJSONRPCNotification, isJSONRPCRequest, type JSONRPCMessage, type JSONRPCRequest, type RequestId } from '@modelcontextprotocol/sdk/types.js';
 
@@ -14,6 +15,8 @@ export interface ProxyOptions {
   url: string;
   /** the backend's bearer token, read from its 0600 file */
   token: string;
+  /** the backend's Unix socket, when it listens on one (Linux, macOS) */
+  socket?: string;
   /** what the relay calls itself when it has to open a session before the agent said anything */
   name: string;
   version: string;
@@ -25,7 +28,7 @@ export interface ProxyOptions {
    * where the shared server is now, once ours stopped answering (stopped by `login --chat`, a crash, the watchdog):
    * found, or started, as `run` did at first. When it fails, the relay ends and `run` exits, so the agent starts it again
    */
-  reconnect?: () => Promise<{ url: string; token: string }>;
+  reconnect?: () => Promise<{ url: string; token: string; socket?: string }>;
   /** where to say what the relay cannot pass on; never stdout, which carries JSON-RPC */
   log?: (line: string) => void;
 }
@@ -45,8 +48,8 @@ function serverGone(error: unknown): boolean {
   // what listens there could not prove it holds our token: the request was not sent
   if (error instanceof NotOurServer) return true;
   if (error instanceof StreamableHTTPError) return error.code === 401;
-  const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
-  return error instanceof TypeError && cause?.code === 'ECONNREFUSED';
+  // nothing listens there: a refused port, or a socket that is gone or that nobody listens on
+  return error instanceof TypeError && refused(error);
 }
 
 /** The id of the request a POST carries, when it carries one (not a notification, not an answer, not a batch). */
@@ -108,6 +111,7 @@ class Relay {
   private replays = 0;
   /** where the server is: it changes when ours went and another one was found */
   private url: string;
+  private socket: string | undefined;
   private token: string;
   /** resolved with the exit code when the relay cannot go on: no server could be found any more */
   readonly ended: Promise<number>;
@@ -123,6 +127,7 @@ class Relay {
   ) {
     this.url = options.url;
     this.token = options.token;
+    this.socket = options.socket;
     this.ended = new Promise((resolve) => (this.end = resolve));
     stdio.onmessage = (message) => this.enqueue(message);
   }
@@ -160,11 +165,11 @@ class Relay {
           } else {
             this.log(`the shared server is gone: looking for the next one`);
             const left = this.detachUpstream();
-            const was = { url: this.url, token: this.token };
+            const was = { url: this.url, token: this.token, socket: this.socket };
             await this.findServer().finally(async () => {
               // the same server after all (its port refused for a moment): the session left behind is closed there,
               // best effort and 2 s at most, instead of waiting for the server's 6-hour sweep
-              if (left && this.url === was.url && this.token === was.token) {
+              if (left && this.url === was.url && this.token === was.token && this.socket === was.socket) {
                 await Promise.race([left.terminateSession().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2_000))]);
               }
               await left?.close().catch(() => {});
@@ -183,9 +188,10 @@ class Relay {
     const deadline = this.opened ? Date.now() : Date.now() + (this.options.readyMs ?? 30_000);
     for (;;) {
       const token = this.token;
+      const socket = this.socket;
       const transport = new StreamableHTTPClientTransport(new URL(this.url), {
         requestInit: { headers: { authorization: `Bearer ${token}` } },
-        fetch: (url, init) => this.watchedFetch(url, init, token),
+        fetch: (url, init) => this.watchedFetch(url, init, token, socket),
       });
       transport.onmessage = (message) => this.fromUpstream(message);
       transport.onerror = (error) => this.report(undefined, error);
@@ -228,6 +234,7 @@ class Relay {
       const found = await this.options.reconnect!();
       this.url = found.url;
       this.token = found.token;
+      this.socket = found.socket;
     } catch (error) {
       this.end(1);
       throw error;
@@ -267,13 +274,14 @@ class Relay {
    * fetch, with an eye on the stream that carries the answer to a request: when it ends, or breaks, before the answer
    * came (the server stopped, crashed, closed the session), the request is answered with an error instead of never.
    */
-  private async watchedFetch(url: string | URL, init: RequestInit | undefined, token: string): Promise<Response> {
+  private async watchedFetch(url: string | URL, init: RequestInit | undefined, token: string, socket: string | undefined): Promise<Response> {
     // every request, the token and the agent's message in it, goes only to a server that proved it holds the token: the
     // server may have gone since the last one, and another account of this machine listen on its port
     const endpoint = new URL(url);
     endpoint.search = '';
-    if (!(await proves(endpoint.href, token))) throw new NotOurServer(endpoint.href);
-    const response = await fetch(url, init);
+    if (!(await proves({ url: endpoint.href, socket }, token))) throw new NotOurServer(endpoint.href);
+    // the token goes the way the proof came: through the socket, when the server listens on one
+    const response = await endpointFetch({ url: String(url), socket })(url, init);
     const id = requestIdOf(init);
     if (id === undefined || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
     const reader = response.body.getReader();
