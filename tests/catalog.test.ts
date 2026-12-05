@@ -47,7 +47,7 @@ describe('catalog', () => {
       mail: 'mcp-twake-mail@4.5.1',
       dav: 'mcp-twake-dav@4.3.0',
       drive: 'mcp-twake-drive@0.5.1',
-      chat: 'mcp-twake-chat@0.7.2',
+      chat: 'mcp-twake-chat@0.8.0',
       space: 'mcp-twake-space@0.3.0',
       project: 'mcp-twake-project@0.3.0',
     });
