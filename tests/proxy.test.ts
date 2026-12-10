@@ -258,6 +258,28 @@ describe('the relay to a shared server', () => {
     await client.exited;
   });
 
+  it('opens a session of its own for an initialize that comes after a first request', { timeout: 60_000 }, async () => {
+    // Claude Code asks `server/discover` first (MCP 2026-07-28), then initializes when the server does not know it
+    const one = await fake();
+    const client = await relay(one, { initialize: false });
+    client.send({ id: 'probe', method: 'server/discover' });
+    expect(await client.next()).toMatchObject({ id: 'probe', error: { code: -32601 } });
+    client.initialize();
+    const initialized = await client.next();
+    expect(initialized.error).toBeUndefined();
+    expect(initialized).toMatchObject({ id: 1, result: { protocolVersion: '2025-06-18' } });
+    // the session opened for the probe is closed: the agent's own is left, with its capabilities (elicitation)
+    expect((await call(client, 2, 'sessions')).sessions).toBe(1);
+    client.send({ id: 3, method: 'tools/call', params: { name: 'ask', arguments: {} } });
+    const question = await client.next();
+    expect(question).toMatchObject({ method: 'elicitation/create' });
+    client.send({ id: question.id, result: { action: 'accept', content: {} } });
+    const answer = await client.next();
+    expect(JSON.parse(answer.result.content[0].text).action).toBe('accept');
+    client.close();
+    await client.exited;
+  });
+
   it('tells the server the protocol version it agreed on, in a session opened again too', { timeout: 60_000 }, async () => {
     const one = await fake();
     const client = await relay(one);
