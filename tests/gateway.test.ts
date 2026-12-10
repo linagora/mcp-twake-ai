@@ -4,18 +4,23 @@
  */
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
+import { saveConfig } from '../src/config.js';
 import { TwakeAiError } from '../src/errors.js';
 import { issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
-import { GATEWAY_AUDIENCE, type GatewayClients } from '../src/gateway-clients.js';
+import { gatewayCommand } from '../src/gateway-cli.js';
+import { allowGatewayClient, GATEWAY_AUDIENCE, type GatewayClients } from '../src/gateway-clients.js';
+import { openVault } from '../src/vault.js';
 import { startFakeIdp } from './helpers/fake-idp.js';
-import { tempDir } from './helpers/tmp.js';
+import { sampleConfig, sampleContext } from './helpers/sample-config.js';
+import { tempDir, tempPaths } from './helpers/tmp.js';
 
 const sdk = (module: string) => pathToFileURL(join(fileURLToPath(new URL('../node_modules/@modelcontextprotocol/sdk/dist/esm/', import.meta.url)), module)).href;
 const FAKE_SERVER = `import { writeFileSync } from 'node:fs';
@@ -53,7 +58,7 @@ async function gateway(clients: GatewayClients = { cedar: { services: ['mail'] }
   const command: GatewayOptions['command'] = async () => ({ command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, PATH: process.env.PATH ?? '' } });
   const started = await startGateway({
     port: 0,
-    account: { issuer: ISSUER, email: EMAIL },
+    account: async () => ({ issuer: ISSUER, email: EMAIL }),
     keys: jwks,
     clients: async () => clients,
     command,
@@ -225,5 +230,57 @@ describe('the gateway', () => {
     await expect(issuerKeys(idp.url)).rejects.toMatchObject({ code: 'bad_response' });
     // nor is the discovery read in plain http, but towards this computer
     await expect(issuerKeys('http://sso.invalid')).rejects.toMatchObject({ code: 'insecure_endpoint' });
+  });
+});
+
+/** A port free right now: `gateway serve` takes no port 0. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+describe('gateway serve', () => {
+  it('serves the account mcp-twake-ai is signed in with now, not the one it started with', { timeout: 30_000 }, async () => {
+    const idp = await startFakeIdp();
+    closing.push(() => idp.close());
+    const { paths } = await tempPaths();
+    // as `login` writes it: signing in to another account takes no `logout` first
+    const signIn = (email: string) =>
+      saveConfig(paths, { ...sampleConfig, email, environment: { ...sampleConfig.environment, oidc: { ...sampleConfig.environment.oidc, issuer: idp.url } } });
+    await signIn('jdoe@example.com');
+    await allowGatewayClient(paths, 'cedar', ['mail']);
+    const port = await freePort();
+    let stop = () => {};
+    let listening = () => {};
+    const ready = new Promise<void>((resolve) => (listening = resolve));
+    const served = gatewayCommand(['serve', '--port', String(port)], {
+      paths,
+      env: {},
+      nodePath: process.execPath,
+      version: '0',
+      context: (config) => ({ ...sampleContext(paths), config }),
+      broker: async (config) => ({ paths, config, vault: await openVault(config.vault, paths), http: {}, now: () => Math.floor(Date.now() / 1000) }),
+      stdout: () => {},
+      stderr: (text) => {
+        if (text.startsWith('mcp-twake-ai gateway:')) listening();
+      },
+      stopped: () => new Promise<void>((resolve) => (stop = resolve)),
+    });
+    closing.push(async () => {
+      stop();
+      await served.catch(() => {});
+    });
+    await Promise.race([ready, served.then(() => Promise.reject(new Error('gateway serve ended before it listened')))]);
+    const url = `http://127.0.0.1:${port}/mail`;
+    const tokenOf = (email: string) => idp.signAccessToken({ aud: ['cedar', GATEWAY_AUDIENCE], client_id: 'cedar', email });
+    expect((await raw(url, { authorization: `Bearer ${await tokenOf('jdoe@example.com')}` })).status).toBe(200);
+    await signIn('alice@example.com');
+    expect((await raw(url, { authorization: `Bearer ${await tokenOf('jdoe@example.com')}` })).status).toBe(401);
+    expect((await raw(url, { authorization: `Bearer ${await tokenOf('alice@example.com')}` })).status).toBe(200);
+    stop();
+    expect(await served).toBe(0);
   });
 });

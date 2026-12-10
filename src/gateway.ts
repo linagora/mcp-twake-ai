@@ -178,7 +178,8 @@ class Upstream {
 
 export interface GatewayOptions {
   port: number;
-  account: GatewayAccount;
+  /** read at each request: signing in to another account applies at once */
+  account: () => Promise<GatewayAccount>;
   keys: JWTVerifyGetKey;
   /** read at each request: `gateway allow` and `remove` apply at once */
   clients: () => Promise<GatewayClients>;
@@ -288,7 +289,7 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
       // RFC 9728: what the client must bring, and from whom
       return json(res, 200, {
         resource: `http://${host}/${meta[1]}`,
-        authorization_servers: [options.account.issuer],
+        authorization_servers: [(await options.account()).issuer],
         scopes_supported: GATEWAY_SCOPES,
         bearer_methods_supported: ['header'],
         resource_name: `${CATALOG[meta[1]].name} (read-only), through mcp-twake-ai`,
@@ -302,7 +303,7 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
     if (!bearer) {
       return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': challenge(host, service) });
     }
-    const checked = await checkToken(bearer[1], options.account, options.keys);
+    const checked = await checkToken(bearer[1], await options.account(), options.keys);
     if ('refused' in checked) {
       log(`gateway refused a token for ${service}: ${checked.refused}`);
       return json(res, 401, { error: 'invalid_token' }, { 'www-authenticate': challenge(host, service, 'invalid_token') });

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 /** An OIDC provider on 127.0.0.1 with the endpoints mcp-twake-ai uses, and knobs to misbehave. */
 export interface FakeIdp {
@@ -35,6 +36,8 @@ export interface FakeIdp {
   lastClientId: string | undefined;
   lastScope: string | undefined;
   issueRefreshToken(): string;
+  /** a JWT access token (RFC 9068) signed with the keys of its jwks_uri; `claims` add to or replace the usual ones */
+  signAccessToken(claims?: Record<string, unknown>): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -55,6 +58,8 @@ export async function startFakeIdp(): Promise<FakeIdp> {
   let devicePolls = 0;
   let deviceChallenge = '';
   const token = (prefix: string) => `${prefix}-${randomBytes(6).toString('hex')}`;
+  const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true });
+  const jwk = { ...(await exportJWK(publicKey)), kid: 'idp-1', alg: 'RS256', use: 'sig' };
 
   const idp: FakeIdp = {
     url: '',
@@ -81,6 +86,12 @@ export async function startFakeIdp(): Promise<FakeIdp> {
       const refresh = token('refresh');
       refreshTokens.add(refresh);
       return refresh;
+    },
+    signAccessToken(claims = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      return new SignJWT({ iss: idp.url, sub: 'alice', iat: now, exp: now + 300, ...claims })
+        .setProtectedHeader({ alg: 'RS256', kid: 'idp-1', typ: 'at+jwt' })
+        .sign(privateKey);
     },
     close: () =>
       new Promise((resolve) => {
@@ -115,8 +126,11 @@ export async function startFakeIdp(): Promise<FakeIdp> {
           userinfo_endpoint: `${idp.url}/userinfo`,
           revocation_endpoint: `${idp.url}/revoke`,
           device_authorization_endpoint: `${idp.url}/device`,
+          jwks_uri: `${idp.url}/jwks`,
           ...idp.metadataOverrides,
         });
+      case '/jwks':
+        return json(200, { keys: [jwk] });
       case '/authorize': {
         // the user is already signed in at the IdP: straight back with a code
         const code = token('code');

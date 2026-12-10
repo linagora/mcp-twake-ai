@@ -39,6 +39,7 @@ import { join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { userInfo } from 'node:os';
 import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATTENDED_NAME, writeCliSettings } from './cli-call.js';
 import { t } from './i18n.js';
+import { GATEWAY_USAGE, gatewayCommand } from './gateway-cli.js';
 
 export interface Io {
   stdout(text: string): void;
@@ -165,7 +166,7 @@ const USAGE = `usage:
   mcp-twake-ai tools <${SERVICE_IDS.join('|')}> [<tool>] [--json-output]
   mcp-twake-ai call <${SERVICE_IDS.join('|')}> <tool> [the options of the server's call]
   mcp-twake-ai allow-unattended <name> [--revoke]
-  mcp-twake-ai --version
+${GATEWAY_USAGE}  mcp-twake-ai --version
 `;
 
 function usageErrors<T>(parse: () => T): T {
@@ -240,6 +241,16 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
       });
     case 'allow-unattended':
       return await allowUnattendedCommand(args, io, deps);
+    case 'gateway':
+      return await gatewayCommand(args, {
+        paths: deps.paths,
+        env: deps.env,
+        nodePath: deps.nodePath,
+        version: packageVersion(),
+        context: (config) => catalogContext(config, deps),
+        stdout: (text) => io.stdout(text),
+        stderr: (text) => io.stderr(text),
+      });
     default:
       io.stderr(USAGE);
       return 2;

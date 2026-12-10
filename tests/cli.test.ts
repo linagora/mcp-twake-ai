@@ -27,6 +27,7 @@ import { readText } from '../src/agents/config-file.js';
 import { journalFile } from '../src/journal.js';
 import { scriptedPrompter } from './helpers/scripted-prompter.js';
 import { cursorConfig, vscodeConfig } from '../src/agents/locations.js';
+import { loadGatewayClients } from '../src/gateway-clients.js';
 
 const run = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -955,6 +956,38 @@ describe('main: Twake Drive and Twake Chat', () => {
     deps.prompter = scriptedPrompter([true, ['cursor'], ['mail'], false, true]);
     expect(await main(['setup'], captureIo(), deps)).toBe(0);
     expect(JSON.parse((await readText(cursor))!).mcpServers['twake-mail']).toEqual({ command: 'my-mail' });
+  });
+});
+
+describe('main: gateway', () => {
+  it('allows a client for some services, prints their addresses, then removes it', async () => {
+    const deps = await testDeps();
+    const allow = captureIo();
+    expect(await main(['gateway', 'allow', 'cedar', '--services', 'mail,dav'], allow, deps)).toBe(0);
+    expect(allow.out).toBe('cedar may use mail, dav through the gateway:\n  http://127.0.0.1:8790/mail\n  http://127.0.0.1:8790/dav\n');
+    expect(allow.err).toContain('twake-ai-gateway');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
+    // every service but Twake Chat when none is named
+    expect(await main(['gateway', 'allow', 'other', '--port', '9000'], captureIo(), deps)).toBe(0);
+    expect((await loadGatewayClients(deps.paths)).other).toEqual({ services: ['mail', 'dav', 'drive', 'space', 'project'] });
+    const remove = captureIo();
+    expect(await main(['gateway', 'remove', 'cedar'], remove, deps)).toBe(0);
+    expect(remove.out).toBe('cedar can no longer use the gateway.\n');
+    expect(Object.keys(await loadGatewayClients(deps.paths))).toEqual(['other']);
+    const again = captureIo();
+    expect(await main(['gateway', 'remove', 'cedar'], again, deps)).toBe(0);
+    expect(again.out).toBe('cedar was not allowed.\n');
+  });
+
+  it('refuses what it cannot do with the usage, and keeps the list as it was', async () => {
+    const deps = await testDeps();
+    for (const argv of [['gateway'], ['gateway', 'open'], ['gateway', 'allow'], ['gateway', 'allow', 'a', 'b'], ['gateway', 'allow', 'cedar', '--services', 'chat'], ['gateway', 'allow', 'cedar', '--services', ''], ['gateway', 'allow', 'ce dar'], ['gateway', 'allow', 'cedar', '--port', '70000'], ['gateway', 'serve', 'now']]) {
+      const io = captureIo();
+      expect(await main(argv, io, deps), argv.join(' ')).toBe(2);
+      // a wrong value is named, as allow-unattended names a wrong name; the rest shows the usage
+      expect(io.err).toMatch(/usage:|is not a client id/);
+    }
+    expect(await loadGatewayClients(deps.paths)).toEqual({});
   });
 });
 
