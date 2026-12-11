@@ -41,6 +41,8 @@ import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATT
 import { t } from './i18n.js';
 import { GATEWAY_USAGE, gatewayCommand } from './gateway-cli.js';
 import { DEFAULT_GATEWAY_PORT, gatewayAnswers, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
+import { detachProcess } from './gateway-service.js';
+import { runFile, type FileRunner } from './run-file.js';
 
 export interface Io {
   stdout(text: string): void;
@@ -91,6 +93,10 @@ export interface CliDeps {
   nodeArgs?: string[];
   /** how call and tools give the server's command line our stdio: 'pipe' in tests */
   childStdio?: 'inherit' | 'pipe';
+  /** launchctl, systemctl and reg, which install the gateway's service: replaced in tests */
+  serviceRunner?: FileRunner;
+  /** starts the gateway's supervisor detached: replaced in tests */
+  detach?(command: string, args: string[], log: string): Promise<void>;
 }
 
 /** The account's home folder as the system knows it, never $HOME; none if the system gives none (then no cli.json). */
@@ -246,8 +252,15 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
       return await gatewayCommand(args, {
         paths: deps.paths,
         env: deps.env,
+        platform: deps.platform,
+        home: deps.home,
         fetch: deps.fetch,
         nodePath: deps.nodePath,
+        nodeArgs: deps.nodeArgs ?? [],
+        cliPath: deps.cliPath,
+        // run from npx's cache, which npm may empty: the service runs the copy installed into the prefix
+        serviceCli: async () => (isNpxCache(deps.cliPath) ? selfInstall(deps.paths, packageVersion(), deps.runInstall) : deps.cliPath),
+        ...serviceTools(deps),
         version: packageVersion(),
         context: (config) => catalogContext(config, deps),
         broker: async (config) => ({ paths: deps.paths, config, vault: await openVault(config.vault, deps.paths), http: { fetch: deps.fetch, now: deps.now, sleep: deps.sleep }, now: deps.now }),
@@ -454,6 +467,15 @@ async function exportCommand(args: string[], io: Io, d: CliDeps): Promise<number
   await writeExport(out, files);
   io.stdout(`Wrote ${Object.keys(files).length} files to ${out}: see its README.md.\n`);
   return 0;
+}
+
+/** What installs, finds and removes the gateway's service: the system's commands, or the fakes of the tests. */
+function serviceTools(d: CliDeps): { run: FileRunner; uid: number; detach(command: string, args: string[], log: string): Promise<void> } {
+  return {
+    run: d.serviceRunner ?? runFile,
+    uid: process.getuid?.() ?? 0,
+    detach: d.detach ?? ((command, args, log) => detachProcess(command, args, log, d.env)),
+  };
 }
 
 /** The command agents and token commands run: under npx, the copy installed in the prefix, never npx's cache (spec §5.3). */
@@ -752,7 +774,7 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
     const url = `http://127.0.0.1:${state?.port ?? DEFAULT_GATEWAY_PORT}`;
     const answers = await gatewayAnswers(url, d.fetch);
     if (answers) io.stdout(`✓ Gateway: answering at ${url}${state ? `, since ${state.startedAt}` : ''}\n`);
-    else if (withClients) io.stdout(`! Gateway: not answering at ${url} (mcp-twake-ai gateway serve starts it)\n`);
+    else if (withClients) io.stdout(`! Gateway: not answering at ${url} (mcp-twake-ai gateway start starts it)\n`);
     for (const [clientId, { services }] of Object.entries(gatewayClients ?? {})) {
       const last = state?.calls[clientId];
       io.stdout(`  ${clientId}: ${services.join(', ')}; ${last ? `last call ${last.at} (${last.service})` : 'no call yet'}\n`);

@@ -1,5 +1,8 @@
-/** `mcp-twake-ai gateway stop|allow|remove|serve` (linagora/mcp-twake-ai#49). */
+/** `mcp-twake-ai gateway` (linagora/mcp-twake-ai#49): its service, the clients it lets in, and the gateway itself. */
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { getToken, type BrokerDeps, type ServiceId } from './broker.js';
 import { serviceEnv, type CatalogContext } from './catalog.js';
@@ -11,20 +14,29 @@ import {
   DEFAULT_GATEWAY_PORT,
   GATEWAY_AUDIENCE,
   GATEWAY_SERVICES,
+  gatewayAnswers,
   gatewayStateFile,
+  gatewayStopFile,
   isGatewayService,
   loadGatewayClients,
+  readGatewayState,
   recordGatewayState,
   removeGatewayClient,
+  stopAskedSince,
   stopGateway,
   type GatewayStateRecorder,
 } from './gateway-clients.js';
+import { installService, startService, supervise, uninstallService, whereItSays, type ServiceDeps, type ServicePlace } from './gateway-service.js';
 import type { GatewayAccount } from './gateway.js';
 import { entryPoint } from './installer.js';
 import { journal } from './journal.js';
 import type { AppPaths } from './paths.js';
+import type { FileRunner } from './run-file.js';
 
-export const GATEWAY_USAGE = `  mcp-twake-ai gateway stop
+export const GATEWAY_USAGE = `  mcp-twake-ai gateway install [--port <port>]
+  mcp-twake-ai gateway uninstall
+  mcp-twake-ai gateway start [--port <port>] [--no-wait]
+  mcp-twake-ai gateway stop
   mcp-twake-ai gateway allow <client_id> [--services <list>] [--port <port>]
   mcp-twake-ai gateway remove <client_id>
   mcp-twake-ai gateway serve [--port <port>]
@@ -33,15 +45,27 @@ export const GATEWAY_USAGE = `  mcp-twake-ai gateway stop
 export interface GatewayCliDeps {
   paths: AppPaths;
   env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  home: string;
   fetch: typeof fetch;
   nodePath: string;
+  /** node options put before cliPath when the gateway starts mcp-twake-ai again (tests: --import tsx) */
+  nodeArgs: string[];
+  /** the command running now: the supervisor starts `gateway serve` with it */
+  cliPath: string;
+  /** mcp-twake-ai's command at a path that lasts, for the service: installed into the private prefix when run through npx */
+  serviceCli(): Promise<string>;
+  /** launchctl, systemctl, reg */
+  run: FileRunner;
+  uid: number;
+  detach(command: string, args: string[], log: string): Promise<void>;
   version: string;
   context: (config: TwakeAiConfig) => CatalogContext;
   /** the broker of the account, which tells whether a service can still get a token */
   broker: (config: TwakeAiConfig) => Promise<BrokerDeps>;
   stdout(text: string): void;
   stderr(text: string): void;
-  /** resolves when the gateway must stop (a signal) */
+  /** resolves when the gateway or its supervisor must stop (a signal) */
   stopped?: () => Promise<void>;
 }
 
@@ -64,11 +88,16 @@ function parseAlone(args: string[], options: NonNullable<NonNullable<Parameters<
   return parsed.values;
 }
 
-function port(value: unknown): number {
-  if (value === undefined) return DEFAULT_GATEWAY_PORT;
+function port(value: unknown, fallback: number): number {
+  if (value === undefined) return fallback;
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1 || n > 65_535) throw usage(`--port takes a port number, not ${JSON.stringify(value)}.`);
   return n;
+}
+
+/** The port the gateway last listened on here, else the default: a gateway installed on another port keeps it. */
+async function knownPort(paths: AppPaths): Promise<number> {
+  return (await readGatewayState(paths))?.port ?? DEFAULT_GATEWAY_PORT;
 }
 
 function services(list: string | undefined): ServiceId[] {
@@ -84,13 +113,99 @@ const signalled = () =>
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve());
   });
 
+async function configured(paths: AppPaths): Promise<TwakeAiConfig> {
+  const config = await loadConfig(paths);
+  if (!config) throw new TwakeAiError('login_required', 'mcp-twake-ai is not set up on this computer: run `mcp-twake-ai login --email <address>`.');
+  return config;
+}
+
+function servicePlace(d: GatewayCliDeps): ServicePlace {
+  return { platform: d.platform, env: d.env, home: d.home, paths: d.paths, run: d.run, uid: d.uid, fetch: d.fetch };
+}
+
+/** Its command at a path that lasts: under npx, mcp-twake-ai is installed into the private prefix first. */
+async function serviceDeps(d: GatewayCliDeps): Promise<ServiceDeps> {
+  return { ...servicePlace(d), launch: { nodePath: d.nodePath, nodeArgs: d.nodeArgs, cliPath: await d.serviceCli() }, detach: d.detach };
+}
+
+/** Asks the metadata until the gateway answers, for 20 s at most. */
+async function answering(url: string, fetchFn: typeof fetch, timeoutMs = 20_000): Promise<boolean> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    if (await gatewayAnswers(url, fetchFn)) return true;
+    if (Date.now() >= until) return false;
+    await delay(250);
+  }
+}
+
 export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise<number> {
   const [sub, ...rest] = args;
   switch (sub) {
+    case 'install': {
+      const values = parseAlone(rest, { port: { type: 'string' } });
+      const at = port(values.port, await knownPort(d.paths));
+      await configured(d.paths);
+      await installService(await serviceDeps(d), at);
+      const url = `http://127.0.0.1:${at}`;
+      d.stdout(
+        (await answering(url, d.fetch))
+          ? `The gateway answers at ${url}, and starts at each login.\n`
+          : `The gateway starts at each login, but does not answer at ${url} yet: ${whereItSays(d, d.platform !== 'win32')}.\n`,
+      );
+      // the Run key carries no environment: the gateway started at login finds its files where the account's are
+      if (d.platform === 'win32' && d.env.TWAKE_AI_HOME) d.stderr('TWAKE_AI_HOME is not seen by the gateway started at login: set it for your account (setx TWAKE_AI_HOME ...).\n');
+      if (Object.keys(await loadGatewayClients(d.paths)).length === 0) d.stderr('No client may use it yet: allow one with `mcp-twake-ai gateway allow <client_id>`.\n');
+      return 0;
+    }
+    case 'uninstall': {
+      parseAlone(rest);
+      d.stdout((await uninstallService(servicePlace(d))) ? 'The gateway is stopped, and no longer starts at login.\n' : 'The gateway service was not installed.\n');
+      return 0;
+    }
+    case 'start': {
+      const values = parseAlone(rest, { port: { type: 'string' }, 'no-wait': { type: 'boolean' } });
+      const at = port(values.port, await knownPort(d.paths));
+      const url = `http://127.0.0.1:${at}`;
+      if (await gatewayAnswers(url, d.fetch)) {
+        d.stdout(`The gateway already answers at ${url}.\n`);
+        return 0;
+      }
+      await configured(d.paths);
+      // the stop asked before is withdrawn: a supervisor still waiting starts the gateway again, as kickstart would not
+      await rm(gatewayStopFile(d.paths), { force: true });
+      const how = await startService(await serviceDeps(d), at);
+      // at login on Windows: the console of this command closes at once
+      if (values['no-wait']) return 0;
+      if (!(await answering(url, d.fetch))) throw new TwakeAiError('unavailable', `The gateway does not answer at ${url}: ${whereItSays(d, how === 'service')}.`);
+      d.stdout(`The gateway answers at ${url}.\n`);
+      return 0;
+    }
     case 'stop': {
       parseAlone(rest);
       d.stdout((await stopGateway(d.paths, d.fetch)) === 'stopped' ? 'The gateway is stopped.\n' : 'The gateway was not running.\n');
       return 0;
+    }
+    case 'supervise': {
+      // started by the service: `gateway serve` again after each crash, with the command running now
+      const values = parseAlone(rest, { port: { type: 'string' } });
+      const at = String(port(values.port, DEFAULT_GATEWAY_PORT));
+      const since = Date.now();
+      // `uninstall` removes the stop it asked with mcp-twake-ai's files: no configuration is left then
+      const uninstalled = () => loadConfig(d.paths).then((config) => config === undefined, () => false);
+      return supervise({
+        start: () => {
+          // its output through pipes: a child that shares none of our stdio opens no console window on Windows
+          const child = spawn(d.nodePath, [...d.nodeArgs, d.cliPath, 'gateway', 'serve', '--port', at], { env: d.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          child.stdout?.on('data', (chunk: Buffer) => d.stdout(chunk.toString()));
+          child.stderr?.on('data', (chunk: Buffer) => d.stderr(chunk.toString()));
+          return child;
+        },
+        wait: (ms, signal) => delay(ms, undefined, { signal }).catch(() => undefined),
+        stopping: (d.stopped ?? signalled)(),
+        stopAsked: async () => (await stopAskedSince(d.paths, since)) || (await uninstalled()),
+        log: (line) => d.stderr(`${new Date().toISOString()} ${line}\n`),
+        now: () => Date.now(),
+      });
     }
     case 'allow': {
       const { positionals, values } = parse(rest, { services: { type: 'string' }, port: { type: 'string' } });
@@ -98,7 +213,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       if (!clientId || extra.length > 0) throw usage('Name one client id.');
       // every option is checked before the list changes
       const given = services(values.services as string | undefined);
-      const at = port(values.port);
+      const at = port(values.port, await knownPort(d.paths));
       await allowGatewayClient(d.paths, checkClientId(clientId), given);
       d.stdout(`${clientId} may use ${given.join(', ')} through the gateway:\n${given.map((s) => `  http://127.0.0.1:${at}/${s}\n`).join('')}`);
       d.stderr(`Its tokens must carry the audience ${GATEWAY_AUDIENCE} and the email claim: set both on the client at the identity provider.\n`);
@@ -113,8 +228,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
     }
     case 'serve': {
       const values = parseAlone(rest, { port: { type: 'string' } });
-      const config = await loadConfig(d.paths);
-      if (!config) throw new TwakeAiError('login_required', 'mcp-twake-ai is not set up on this computer: run `mcp-twake-ai login --email <address>`.');
+      const config = await configured(d.paths);
       // the account signed in now, read at each request: `login` to another account needs no `logout` first
       const account = async (): Promise<GatewayAccount> => {
         const current = await loadConfig(d.paths);
@@ -132,7 +246,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       // written once the gateway listens: status must not show one that could not start
       let state: GatewayStateRecorder | undefined;
       const gateway = await startGateway({
-        port: port(values.port),
+        port: port(values.port, DEFAULT_GATEWAY_PORT),
         account,
         keys: issuerKeys(config.environment.oidc.issuer),
         clients: () => loadGatewayClients(d.paths),

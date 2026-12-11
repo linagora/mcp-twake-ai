@@ -2,6 +2,7 @@
  * The clients allowed through the gateway (linagora/mcp-twake-ai#49), and what every command needs to know of it. Light
  * on purpose: `status`, `logout` and `uninstall` read it, while the gateway's server is loaded by `gateway serve` only.
  */
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { SERVICE_IDS, type ServiceId } from './broker.js';
@@ -83,6 +84,18 @@ export type GatewayState = z.infer<typeof StateFileSchema>;
 
 export const gatewayStateFile = (paths: AppPaths) => join(paths.stateDir, 'gateway-state.json');
 
+/** What the supervisor and the gateway say, on macOS and Windows (on Linux, the journal of systemd keeps it). */
+export const gatewayLog = (paths: AppPaths) => join(paths.stateDir, 'gateway.log');
+
+/** When the gateway was last asked to stop: a supervisor started before then does not start it again. */
+export const gatewayStopFile = (paths: AppPaths) => join(paths.stateDir, 'gateway-stop');
+
+/** Whether the gateway was asked to stop after `since` (ms): its supervisor then ends rather than start it again. */
+export async function stopAskedSince(paths: AppPaths, since: number): Promise<boolean> {
+  const asked = Date.parse((await readFile(gatewayStopFile(paths), 'utf8').catch(() => '')).trim());
+  return asked > since;
+}
+
 /** Undefined when no gateway ran here, or its file cannot be read: no gateway to show, nor to stop. */
 export async function readGatewayState(paths: AppPaths): Promise<GatewayState | undefined> {
   try {
@@ -141,6 +154,8 @@ export async function gatewayAnswers(url: string, fetchFn: typeof fetch): Promis
  * written its token: asked again once.
  */
 export async function stopGateway(paths: AppPaths, fetchFn: typeof fetch, timeoutMs = 10_000): Promise<'stopped' | 'not running'> {
+  // first for its supervisor, which may be waiting to start it again after a crash: nothing answers it meanwhile
+  await writePrivateFile(gatewayStopFile(paths), `${new Date().toISOString()}\n`);
   const first = await readGatewayState(paths);
   if (!first) return 'not running';
   const url = `http://127.0.0.1:${first.port}`;

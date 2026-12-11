@@ -27,7 +27,7 @@ import { readText } from '../src/agents/config-file.js';
 import { journalFile } from '../src/journal.js';
 import { scriptedPrompter } from './helpers/scripted-prompter.js';
 import { cursorConfig, vscodeConfig } from '../src/agents/locations.js';
-import { allowGatewayClient, gatewayFile, gatewayStateFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
+import { allowGatewayClient, gatewayFile, gatewayStateFile, gatewayStopFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
 import { startGateway } from '../src/gateway.js';
 import { createLocalJWKSet } from 'jose';
 
@@ -988,6 +988,8 @@ describe('main: gateway', () => {
     expect(await main(['uninstall', '--yes'], captureIo(), deps)).toBe(0);
     expect(await stat(gatewayFile(deps.paths)).then(() => true, () => false)).toBe(false);
     expect(await stat(gatewayStateFile(deps.paths)).then(() => true, () => false)).toBe(false);
+    // nor the stop it asked on the way
+    expect(await stat(gatewayStopFile(deps.paths)).then(() => true, () => false)).toBe(false);
   });
 
   it('shows in status whether the gateway answers, then its clients and their last call', { timeout: 30_000 }, async () => {
@@ -1015,7 +1017,93 @@ describe('main: gateway', () => {
     const down = captureIo();
     // a gateway started by hand may be stopped: said, without failing status
     expect(await main(['status', '--no-start'], down, deps)).toBe(0);
-    expect(down.out).toContain(`! Gateway: not answering at ${running.url} (mcp-twake-ai gateway serve starts it)\n`);
+    expect(down.out).toContain(`! Gateway: not answering at ${running.url} (mcp-twake-ai gateway start starts it)\n`);
+  });
+
+  /** A computer whose service manager only records what it is told, and whose gateway answers once something started it. */
+  async function serviceDesktop(platform: NodeJS.Platform) {
+    const deps = await testDeps();
+    const ran: string[] = [];
+    const detached: string[][] = [];
+    const gateway = { up: false, inRunKey: false };
+    deps.platform = platform;
+    deps.serviceRunner = async (file, args) => {
+      const command = [file, ...args].join(' ');
+      ran.push(command);
+      if (/^(launchctl (bootstrap|kickstart)|systemctl --user (re)?start)/.test(command)) gateway.up = true;
+      if (/^(launchctl bootout|systemctl --user disable)/.test(command)) gateway.up = false;
+      if (file === 'reg' && args[0] === 'add') gateway.inRunKey = true;
+      if (file === 'reg' && args[0] === 'delete') gateway.inRunKey = false;
+      if (file === 'reg' && args[0] === 'query' && !gateway.inRunKey) throw new Error('reg: the value does not exist');
+      return { stdout: '', stderr: '' };
+    };
+    deps.detach = async (command, args) => {
+      detached.push([command, ...args]);
+      gateway.up = true;
+    };
+    const passThrough = deps.fetch;
+    deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/oauth-protected-resource/mail') && /^http:\/\/127\.0\.0\.1:(8790|9000)\//.test(url)) {
+        if (gateway.up) return Response.json({ resource_name: 'Twake Mail (read-only), through mcp-twake-ai' });
+        throw new TypeError('fetch failed');
+      }
+      return passThrough(input, init);
+    }) as typeof fetch;
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    return { deps, ran, detached, gateway };
+  }
+
+  it('installs its service on Linux, which starts it now and at each login, then uninstalls it', async () => {
+    const { deps, ran } = await serviceDesktop('linux');
+    const install = captureIo();
+    expect(await main(['gateway', 'install'], install, deps)).toBe(0);
+    expect(install.out).toBe('The gateway answers at http://127.0.0.1:8790, and starts at each login.\n');
+    expect(install.err).toContain('No client may use it yet: allow one with `mcp-twake-ai gateway allow <client_id>`.');
+    const unit = join(deps.home, '.config', 'systemd', 'user', 'mcp-twake-ai-gateway.service');
+    expect(await readFile(unit, 'utf8')).toContain('ExecStart="/usr/bin/node" "/opt/twake-ai/build/bin.js" "gateway" "supervise" "--port" "8790"');
+    expect(ran).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable mcp-twake-ai-gateway.service', 'systemctl --user restart mcp-twake-ai-gateway.service']);
+    const uninstall = captureIo();
+    expect(await main(['gateway', 'uninstall'], uninstall, deps)).toBe(0);
+    expect(uninstall.out).toBe('The gateway is stopped, and no longer starts at login.\n');
+    expect(await stat(unit).then(() => true, () => false)).toBe(false);
+    const again = captureIo();
+    expect(await main(['gateway', 'uninstall'], again, deps)).toBe(0);
+    expect(again.out).toBe('The gateway service was not installed.\n');
+  });
+
+  it('installs its service on Windows in the Run key, and starts its supervisor now', async () => {
+    const { deps, ran, detached } = await serviceDesktop('win32');
+    deps.env = { TWAKE_AI_HOME: deps.paths.configDir };
+    const install = captureIo();
+    expect(await main(['gateway', 'install', '--port', '9000'], install, deps)).toBe(0);
+    expect(install.out).toBe('The gateway answers at http://127.0.0.1:9000, and starts at each login.\n');
+    // the Run key carries no environment
+    expect(install.err).toContain('TWAKE_AI_HOME is not seen by the gateway started at login');
+    expect(ran).toEqual([
+      'reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v mcp-twake-ai gateway /t REG_SZ /d /usr/bin/node /opt/twake-ai/build/bin.js gateway start --port 9000 --no-wait /f',
+    ]);
+    expect(detached).toEqual([['/usr/bin/node', '/opt/twake-ai/build/bin.js', 'gateway', 'supervise', '--port', '9000']]);
+  });
+
+  it('starts its supervisor without a service, waits until it answers, and says when it already does', async () => {
+    const { deps, detached } = await serviceDesktop('darwin');
+    const start = captureIo();
+    expect(await main(['gateway', 'start'], start, deps)).toBe(0);
+    expect(start.out).toBe('The gateway answers at http://127.0.0.1:8790.\n');
+    expect(detached).toEqual([['/usr/bin/node', '/opt/twake-ai/build/bin.js', 'gateway', 'supervise', '--port', '8790']]);
+    const again = captureIo();
+    expect(await main(['gateway', 'start'], again, deps)).toBe(0);
+    expect(again.out).toBe('The gateway already answers at http://127.0.0.1:8790.\n');
+    expect(detached).toHaveLength(1);
+  });
+
+  it('returns at once with --no-wait, as at login on Windows', async () => {
+    const { deps, detached } = await serviceDesktop('win32');
+    const start = captureIo();
+    expect(await main(['gateway', 'start', '--no-wait'], start, deps)).toBe(0);
+    expect(start.out).toBe('');
+    expect(detached).toHaveLength(1);
   });
 
   it('shows in status a gateway that answers without a client, and nothing of it once stopped', { timeout: 30_000 }, async () => {
@@ -1083,7 +1171,11 @@ describe('main: gateway', () => {
       ['gateway', 'allow', 'ce dar'],
       ['gateway', 'allow', 'cedar', '--port', '70000'],
       ['gateway', 'serve', 'now'],
+      ['gateway', 'install', '--port', '0'],
+      ['gateway', 'uninstall', 'now'],
+      ['gateway', 'start', '--wait'],
       ['gateway', 'stop', 'now'],
+      ['gateway', 'supervise', 'now'],
     ]) {
       const io = captureIo();
       expect(await main(argv, io, deps), argv.join(' ')).toBe(2);
