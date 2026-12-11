@@ -246,6 +246,7 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
       return await gatewayCommand(args, {
         paths: deps.paths,
         env: deps.env,
+        fetch: deps.fetch,
         nodePath: deps.nodePath,
         version: packageVersion(),
         context: (config) => catalogContext(config, deps),

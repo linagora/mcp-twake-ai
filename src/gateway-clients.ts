@@ -68,19 +68,22 @@ export async function removeGatewayClient(paths: AppPaths, clientId: string): Pr
   return true;
 }
 
-// --- what the gateway says of itself, for `status` (gateway-state.json, in the state folder) ---
+// --- what the gateway says of itself, for `status` and to be stopped (gateway-state.json, in the state folder) ---
 
 const StateFileSchema = z.object({
   version: z.literal(1),
   port: z.number().int(),
   startedAt: z.string(),
+  pid: z.number().int().optional(),
+  /** drawn at each start: what `gateway stop` and `logout` show the control route */
+  control: z.string().optional(),
   calls: z.record(z.string(), z.object({ at: z.string(), service: z.enum(SERVICE_IDS) })),
 });
 export type GatewayState = z.infer<typeof StateFileSchema>;
 
 export const gatewayStateFile = (paths: AppPaths) => join(paths.stateDir, 'gateway-state.json');
 
-/** Undefined when no gateway ran here, or its file cannot be read: it only informs `status`. */
+/** Undefined when no gateway ran here, or its file cannot be read: no gateway to show, nor to stop. */
 export async function readGatewayState(paths: AppPaths): Promise<GatewayState | undefined> {
   try {
     const parsed = StateFileSchema.safeParse(await readPrivateJson(gatewayStateFile(paths)));
@@ -96,16 +99,21 @@ export interface GatewayStateRecorder {
   written(): Promise<void>;
 }
 
-/** Kept by `gateway serve`: where it listens and since when, then the last call of each client, one write at a time. */
-export async function recordGatewayState(paths: AppPaths, port: number, startedAt: Date): Promise<GatewayStateRecorder> {
-  const state: GatewayState = { version: 1, port, startedAt: startedAt.toISOString(), calls: (await readGatewayState(paths))?.calls ?? {} };
+/**
+ * Kept by `gateway serve`: where it listens, since when, its control token, then the last call of each client, one
+ * write at a time. The file is readable by the account only (0600), for the token in it. Rejects when the first write
+ * fails: nothing could stop that gateway.
+ */
+export async function recordGatewayState(paths: AppPaths, port: number, startedAt: Date, run: { pid?: number; control?: string } = {}): Promise<GatewayStateRecorder> {
+  const state: GatewayState = { version: 1, port, startedAt: startedAt.toISOString(), ...run, calls: (await readGatewayState(paths))?.calls ?? {} };
+  const text = () => `${JSON.stringify(state, null, 2)}\n`;
+  await writePrivateFile(gatewayStateFile(paths), text());
   let writing = Promise.resolve();
   const save = () => {
-    const text = `${JSON.stringify(state, null, 2)}\n`;
-    // a write that fails costs status a line, never a call
-    writing = writing.then(() => writePrivateFile(gatewayStateFile(paths), text)).catch(() => undefined);
+    const next = text();
+    // a later write that fails costs status a line, never a call
+    writing = writing.then(() => writePrivateFile(gatewayStateFile(paths), next)).catch(() => undefined);
   };
-  save();
   return {
     called(clientId, service, at) {
       state.calls[clientId] = { at: at.toISOString(), service };
@@ -125,4 +133,34 @@ export async function gatewayAnswers(url: string, fetchFn: typeof fetch): Promis
   } catch {
     return false;
   }
+}
+
+/**
+ * Asks this account's gateway to stop, by its route and the token it drew at start, never by a pid: 'stopped' once it
+ * answers no more. A gateway that refuses is another one than this account's, or one that has just started and not yet
+ * written its token: asked again once.
+ */
+export async function stopGateway(paths: AppPaths, fetchFn: typeof fetch, timeoutMs = 10_000): Promise<'stopped' | 'not running'> {
+  const first = await readGatewayState(paths);
+  if (!first) return 'not running';
+  const url = `http://127.0.0.1:${first.port}`;
+  if (!(await gatewayAnswers(url, fetchFn))) return 'not running';
+  const ask = async (state: GatewayState | undefined) => {
+    if (!state?.control || state.port !== first.port) return undefined;
+    return fetchFn(`${url}/control/stop`, { method: 'POST', headers: { authorization: `Bearer ${state.control}` }, signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+  };
+  let asked = await ask(first);
+  if (asked?.status !== 202) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // its service manager may be stopping it at this very moment
+    if (!(await gatewayAnswers(url, fetchFn))) return 'stopped';
+    asked = await ask(await readGatewayState(paths));
+  }
+  if (asked?.status !== 202) throw new TwakeAiError('unavailable', `The gateway at ${url} did not agree to stop${asked ? ` (${asked.status})` : ''}: it is not this account's, or not of this version.`);
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    if (!(await gatewayAnswers(url, fetchFn))) return 'stopped';
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new TwakeAiError('unavailable', `The gateway at ${url} still answers ${timeoutMs / 1000} s after it agreed to stop.`);
 }

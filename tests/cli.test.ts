@@ -1064,9 +1064,27 @@ describe('main: gateway', () => {
     await running.close();
   });
 
+  it('says when there is no gateway to stop', async () => {
+    const deps = await testDeps();
+    const stop = captureIo();
+    expect(await main(['gateway', 'stop'], stop, deps)).toBe(0);
+    expect(stop.out).toBe('The gateway was not running.\n');
+  });
+
   it('refuses what it cannot do with the usage, and keeps the list as it was', async () => {
     const deps = await testDeps();
-    for (const argv of [['gateway'], ['gateway', 'open'], ['gateway', 'allow'], ['gateway', 'allow', 'a', 'b'], ['gateway', 'allow', 'cedar', '--services', 'chat'], ['gateway', 'allow', 'cedar', '--services', ''], ['gateway', 'allow', 'ce dar'], ['gateway', 'allow', 'cedar', '--port', '70000'], ['gateway', 'serve', 'now']]) {
+    for (const argv of [
+      ['gateway'],
+      ['gateway', 'open'],
+      ['gateway', 'allow'],
+      ['gateway', 'allow', 'a', 'b'],
+      ['gateway', 'allow', 'cedar', '--services', 'chat'],
+      ['gateway', 'allow', 'cedar', '--services', ''],
+      ['gateway', 'allow', 'ce dar'],
+      ['gateway', 'allow', 'cedar', '--port', '70000'],
+      ['gateway', 'serve', 'now'],
+      ['gateway', 'stop', 'now'],
+    ]) {
       const io = captureIo();
       expect(await main(argv, io, deps), argv.join(' ')).toBe(2);
       // a wrong value is named, as allow-unattended names a wrong name; the rest shows the usage

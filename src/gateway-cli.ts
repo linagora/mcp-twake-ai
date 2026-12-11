@@ -1,4 +1,5 @@
-/** `mcp-twake-ai gateway serve|allow|remove` (linagora/mcp-twake-ai#49). */
+/** `mcp-twake-ai gateway stop|allow|remove|serve` (linagora/mcp-twake-ai#49). */
+import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { getToken, type BrokerDeps, type ServiceId } from './broker.js';
 import { serviceEnv, type CatalogContext } from './catalog.js';
@@ -10,10 +11,12 @@ import {
   DEFAULT_GATEWAY_PORT,
   GATEWAY_AUDIENCE,
   GATEWAY_SERVICES,
+  gatewayStateFile,
   isGatewayService,
   loadGatewayClients,
   recordGatewayState,
   removeGatewayClient,
+  stopGateway,
   type GatewayStateRecorder,
 } from './gateway-clients.js';
 import type { GatewayAccount } from './gateway.js';
@@ -21,14 +24,16 @@ import { entryPoint } from './installer.js';
 import { journal } from './journal.js';
 import type { AppPaths } from './paths.js';
 
-export const GATEWAY_USAGE = `  mcp-twake-ai gateway serve [--port <port>]
+export const GATEWAY_USAGE = `  mcp-twake-ai gateway stop
   mcp-twake-ai gateway allow <client_id> [--services <list>] [--port <port>]
   mcp-twake-ai gateway remove <client_id>
+  mcp-twake-ai gateway serve [--port <port>]
 `;
 
 export interface GatewayCliDeps {
   paths: AppPaths;
   env: NodeJS.ProcessEnv;
+  fetch: typeof fetch;
   nodePath: string;
   version: string;
   context: (config: TwakeAiConfig) => CatalogContext;
@@ -50,6 +55,13 @@ function parse(args: string[], options: NonNullable<NonNullable<Parameters<typeo
   } catch (error) {
     throw usage((error as Error).message);
   }
+}
+
+/** The options of a subcommand that takes no name. */
+function parseAlone(args: string[], options: NonNullable<NonNullable<Parameters<typeof parseArgs>[0]>['options']> = {}) {
+  const parsed = parse(args, options);
+  if (parsed.positionals.length > 0) throw usage(`Unexpected ${parsed.positionals.join(' ')}.`);
+  return parsed.values;
 }
 
 function port(value: unknown): number {
@@ -75,6 +87,11 @@ const signalled = () =>
 export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise<number> {
   const [sub, ...rest] = args;
   switch (sub) {
+    case 'stop': {
+      parseAlone(rest);
+      d.stdout((await stopGateway(d.paths, d.fetch)) === 'stopped' ? 'The gateway is stopped.\n' : 'The gateway was not running.\n');
+      return 0;
+    }
     case 'allow': {
       const { positionals, values } = parse(rest, { services: { type: 'string' }, port: { type: 'string' } });
       const [clientId, ...extra] = positionals;
@@ -95,8 +112,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       return 0;
     }
     case 'serve': {
-      const { positionals, values } = parse(rest, { port: { type: 'string' } });
-      if (positionals.length > 0) throw usage(`Unexpected ${positionals.join(' ')}.`);
+      const values = parseAlone(rest, { port: { type: 'string' } });
       const config = await loadConfig(d.paths);
       if (!config) throw new TwakeAiError('login_required', 'mcp-twake-ai is not set up on this computer: run `mcp-twake-ai login --email <address>`.');
       // the account signed in now, read at each request: `login` to another account needs no `logout` first
@@ -109,6 +125,10 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       const { issuerKeys, startGateway } = await import('./gateway.js');
       const own = Object.fromEntries(Object.entries(d.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
       const broker = await d.broker(config);
+      // drawn at each start, kept in the state file only: what stops this gateway through its route
+      const control = randomBytes(32).toString('hex');
+      let stopAsked!: () => void;
+      const askedToStop = new Promise<void>((resolve) => (stopAsked = resolve));
       // written once the gateway listens: status must not show one that could not start
       let state: GatewayStateRecorder | undefined;
       const gateway = await startGateway({
@@ -123,10 +143,17 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
         // the token the server would ask for, from the cache or renewed under the lock it shares with the servers
         session: async (service) => void (await getToken(service, broker)),
         called: (clientId, service) => state?.called(clientId, service, new Date()),
+        control: { token: control, stop: () => stopAsked() },
       });
-      state = await recordGatewayState(d.paths, gateway.port, new Date());
+      try {
+        state = await recordGatewayState(d.paths, gateway.port, new Date(), { pid: process.pid, control });
+      } catch (error) {
+        // its token unwritten, neither `gateway stop` nor `logout` could stop it
+        await gateway.close();
+        throw new TwakeAiError('unavailable', `The gateway cannot write ${gatewayStateFile(d.paths)} (${(error as Error).message}): it does not start, since nothing could stop it.`);
+      }
       d.stderr(`mcp-twake-ai gateway: ${GATEWAY_SERVICES.map((s) => `${gateway.url}/${s}`).join(', ')}\n`);
-      await (d.stopped ?? signalled)();
+      await Promise.race([(d.stopped ?? signalled)(), askedToStop]);
       await gateway.close();
       await state.written();
       return 0;

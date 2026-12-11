@@ -2,10 +2,10 @@
  * `mcp-twake-ai gateway` (linagora/mcp-twake-ai#49): a Streamable HTTP endpoint per service on 127.0.0.1, read-only,
  * for the MCP clients that cannot start a process. A client comes with an access token from the Twake identity
  * provider: a JWT signed by its keys, for the gateway's audience, of a client the user allowed, for the account
- * mcp-twake-ai is signed in with. The gateway keeps no secret and passes no token on: behind it, each server is started
- * as `run` starts it, with the broker's tokens.
+ * mcp-twake-ai is signed in with. The gateway passes no token on: behind it, each server is started as `run` starts
+ * it, with the broker's tokens. Its only secret is the token that stops it through its control route, drawn at start.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -61,6 +61,11 @@ export function issuerKeys(issuer: string): JWTVerifyGetKey {
     });
     return (await keys)(header, token);
   };
+}
+
+/** Compares two secrets in a time that tells nothing of where they differ. */
+function sameSecret(a: string, b: string): boolean {
+  return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 }
 
 export type TokenCheck = { clientId: string } | { refused: string };
@@ -209,6 +214,8 @@ export interface GatewayOptions {
   session?: (service: ServiceId) => Promise<void>;
   /** each call of an allowed client, whatever its outcome: `status` shows the last one */
   called?: (clientId: string, service: ServiceId) => void;
+  /** `POST /control/stop` with this token stops the gateway: how `gateway stop` and `logout` stop it, never by a pid */
+  control?: { token: string; stop(): void };
   /** a server with no call for this long is stopped (default 10 min) */
   idleMs?: number;
 }
@@ -311,6 +318,13 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
       path = new URL(req.url ?? '/', 'http://localhost').pathname;
     } catch {
       return json(res, 400, { error: 'bad request: not a path' });
+    }
+    if (path === '/control/stop') {
+      const given = /^bearer +(\S+)\s*$/i.exec(String(req.headers.authorization ?? ''))?.[1];
+      if (req.method !== 'POST' || !options.control || !given || !sameSecret(given, options.control.token)) return json(res, 403, { error: 'forbidden' });
+      log('gateway asked to stop by its route');
+      json(res, 202, { stopping: true });
+      return void setImmediate(() => options.control?.stop());
     }
     const meta = /^\/\.well-known\/oauth-protected-resource\/([a-z]+)$/.exec(path);
     if (meta) {
