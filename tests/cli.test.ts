@@ -309,6 +309,27 @@ describe('main: Twake Drive and Twake Chat', () => {
     expect(JSON.parse(token.out)).toMatchObject({ device_id: 'DEVICE1', user_id: '@alice:example.com' });
   });
 
+  it("shows in status the gateway's Twake Chat once a client may use it, and how to connect it until it is", async () => {
+    const deps = await signedIn();
+    deps.platform = 'linux';
+    await allowGatewayClient(deps.paths, 'cedar', ['chat']);
+    // a gateway that is not running, on a port nothing listens on: status asks no gateway of this computer
+    const closed = createTcpServer().listen(0, '127.0.0.1');
+    await new Promise((resolve) => closed.once('listening', resolve));
+    const port = (closed.address() as AddressInfo).port;
+    await new Promise((resolve) => closed.close(resolve));
+    await (await recordGatewayState(deps.paths, port, new Date())).written();
+    const before = captureIo();
+    expect(await main(['status', '--no-start'], before, deps)).toBe(1);
+    expect(before.out).toContain('  ✗ Twake Chat (gateway): Twake Chat is not connected for gateway: run `mcp-twake-ai login --chat --agent gateway`.\n');
+    const io = captureIo();
+    deps.readLine = async () => (await fetch(/(http:\/\/127\.0\.0\.1:\d+\/_matrix\S+)/.exec(io.out)?.[1] ?? '', { redirect: 'manual' })).headers.get('location') ?? '';
+    expect(await main(['login', '--chat', '--agent', 'gateway'], io, deps)).toBe(0);
+    const after = captureIo();
+    expect(await main(['status', '--no-start'], after, deps)).toBe(0);
+    expect(after.out).toContain('  ✓ Twake Chat (gateway): @alice:example.com (device DEVICE1)\n');
+  });
+
   it('asks to sign in before connecting a service', async () => {
     const io = captureIo();
     expect(await main(['login', '--drive'], io, await testDeps())).toBe(1);
