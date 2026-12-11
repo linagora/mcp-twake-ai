@@ -138,7 +138,13 @@ class Relay {
   }
 
   private async forward(message: JSONRPCMessage): Promise<void> {
-    if (isInitialize(message)) this.initialize = message;
+    if (isInitialize(message)) {
+      this.initialize = message;
+      // an initialize opens a session: the one the relay opened for a request that came first (the `server/discover`
+      // of clients that try MCP 2026-07-28 before they initialize) would refuse it, and it told the server nothing of
+      // the agent's capabilities, elicitation among them
+      if (this.upstream) await this.endSession();
+    }
     // the relay completed the handshake itself: the agent's message would be a second `initialized`, which the spec forbids
     if (this.handed && isInitialized(message)) {
       this.handed = false;
@@ -366,6 +372,14 @@ class Relay {
 
   private async closeUpstream(): Promise<void> {
     await this.detachUpstream()?.close().catch(() => {});
+  }
+
+  /** Ends our session on the server (a DELETE, 2 s at most) and lets go of it: the next message opens another one. */
+  private async endSession(): Promise<void> {
+    const left = this.detachUpstream();
+    if (!left) return;
+    await Promise.race([left.terminateSession().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2_000).unref())]);
+    await left.close().catch(() => {});
   }
 
   /** Lets go of the session: nothing more is read from it, and it is not recorded any more. */
