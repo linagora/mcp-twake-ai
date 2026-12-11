@@ -234,14 +234,16 @@ Typed by you in a terminal, a write is approved without a question (`--i` asks f
 
 ### MCP clients that speak only HTTP: `gateway`
 
-Some MCP clients cannot start a process and reach their servers over HTTP only. `mcp-twake-ai gateway serve` offers them the Twake.ai services on `127.0.0.1`, one address per service, read-only: only the tools a server marks as reading (`readOnlyHint`) are listed and run. Twake Chat is not offered yet.
+Some MCP clients cannot start a process and reach their servers over HTTP only. The gateway offers them the Twake.ai services on `127.0.0.1`, one address per service, read-only: only the tools a server marks as reading (`readOnlyHint`) are listed and run. Twake Chat is not offered yet.
 
 ```sh
+mcp-twake-ai gateway install      # now and at each login: http://127.0.0.1:8790/mail, /dav, /project…
 mcp-twake-ai gateway allow cedar --services mail,dav,project
-mcp-twake-ai gateway serve        # http://127.0.0.1:8790/mail, /dav, /project
 ```
 
-The client signs in to your identity provider itself, with OAuth and PKCE (the gateway's `401` names the provider, RFC 9728), and sends an access token: a JWT signed by the provider, for the audience `twake-ai-gateway`, with your email, issued to a client you allowed with `gateway allow <client_id>`. At the identity provider, that client is public, requires PKCE, and gets JWT access tokens with `twake-ai-gateway` among their audiences and the user's claims in them (LemonLDAP::NG: `oidcRPMetaDataOptionsPublic`, `oidcRPMetaDataOptionsRequirePKCE`, `oidcRPMetaDataOptionsAccessTokenJWT`, `oidcRPMetaDataOptionsAdditionalAudiences`, `oidcRPMetaDataOptionsAccessTokenClaims`). The provider must also answer `/.well-known/oauth-authorization-server` with its metadata or a `404`: MCP clients built on the TypeScript SDK read that address first, and stop at the HTML page the LemonLDAP::NG portal returns there with a `200`. The gateway passes no token on: behind it, each server runs as `run` starts it, with your sign-in. `gateway remove <client_id>` stops a client at its next request; `logout` and `uninstall` stop them all. Once your session has expired, each call says to run `mcp-twake-ai login`. `status` shows whether the gateway answers and each client's last call; the journal has one line per call, without its arguments or result.
+`gateway install` makes the gateway a service of your account, without administrator rights: a LaunchAgent on macOS, a unit of `systemd --user` on Linux, a value of your Run key on Windows. At each login it starts a supervisor, which starts the gateway again after a crash (after 1 s, then twice as long each time, up to a minute). `gateway stop` stops it until the next login or `gateway start`, and `gateway uninstall` removes the service. The supervisor and the gateway write to `~/.local/state/twake-ai/gateway.log` (on Linux: `journalctl --user -u mcp-twake-ai-gateway`). On Windows, a console opens for a moment at login, while `gateway start` starts the supervisor without a window; the Run key carries no environment, so set `TWAKE_AI_HOME` for your account (`setx`) if you use it. Without the service, `gateway serve` runs the gateway in your terminal.
+
+The client signs in to your identity provider itself, with OAuth and PKCE (the gateway's `401` names the provider, RFC 9728), and sends an access token: a JWT signed by the provider, for the audience `twake-ai-gateway`, with your email, issued to a client you allowed with `gateway allow <client_id>`. At the identity provider, that client is public, requires PKCE, and gets JWT access tokens with `twake-ai-gateway` among their audiences and the user's claims in them (LemonLDAP::NG: `oidcRPMetaDataOptionsPublic`, `oidcRPMetaDataOptionsRequirePKCE`, `oidcRPMetaDataOptionsAccessTokenJWT`, `oidcRPMetaDataOptionsAdditionalAudiences`, `oidcRPMetaDataOptionsAccessTokenClaims`). The provider must also answer `/.well-known/oauth-authorization-server` with its metadata or a `404`: MCP clients built on the TypeScript SDK read that address first, and stop at the HTML page the LemonLDAP::NG portal returns there with a `200`. The gateway passes no token on: behind it, each server runs as `run` starts it, with your sign-in. `gateway remove <client_id>` stops a client at its next request; `logout` stops them all and the gateway with them (its service starts it again at the next login, with no client); `uninstall` also removes the service. Once your session has expired, each call says to run `mcp-twake-ai login`. `status` shows whether the gateway answers and each client's last call; the journal has one line per call, without its arguments or result.
 
 ## Files
 
@@ -249,7 +251,11 @@ The client signs in to your identity provider itself, with OAuth and PKCE (the g
 | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | Configuration (no secret)                  | `~/.config/twake-ai/config.json`                                                          |
 | Clients allowed through the gateway        | `~/.config/twake-ai/gateway.json`                                                         |
-| Gateway state (port, last calls)           | `~/.local/state/twake-ai/gateway-state.json`                                              |
+| Gateway state, with its stop token         | `~/.local/state/twake-ai/gateway-state.json` (`0600`)                                     |
+| Gateway log (macOS, Windows)               | `~/.local/state/twake-ai/gateway.log`                                                     |
+| Gateway stop request, for its supervisor   | `~/.local/state/twake-ai/gateway-stop`                                                    |
+| Gateway service, macOS                     | `~/Library/LaunchAgents/ai.twake.mcp-twake-ai.gateway.plist`                              |
+| Gateway service, Linux                     | `~/.config/systemd/user/mcp-twake-ai-gateway.service`                                     |
 | Refresh token                              | the OS keychain, service `twake-ai`; otherwise `~/.config/twake-ai/secrets.json` (`0600`) |
 | Cached access tokens                       | `~/.cache/twake-ai/tokens/` (`0600`)                                                      |
 | Journal (steps and errors, secrets masked) | `~/.local/state/twake-ai/twake-ai.log`                                                    |

@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Added
 
 - `mcp-twake-ai gateway`, for the MCP clients that speak only HTTP (#49). `gateway serve` offers every service but Twake Chat on `127.0.0.1`, one address per service, read-only: only the tools a server marks `readOnlyHint` are listed and run. A client brings an access token of your identity provider, for the audience `twake-ai-gateway` and with your email, and must be allowed with `gateway allow <client_id>` (`gateway remove` takes it back). The `401` points to the identity provider (RFC 9728), for the clients that sign in with OAuth. `logout` and `uninstall` remove every client; once the session has expired, each call says to run `mcp-twake-ai login`; `status` shows whether the gateway answers and each client's last call. New dependency: jose 6.3.1.
+- `gateway install` starts the gateway at each login, without administrator rights: a LaunchAgent on macOS, a unit of `systemd --user` on Linux, a value of the Run key on Windows. A supervisor starts it again after a crash, after 1 s, then twice as long each time, up to a minute. The gateway reads the keys of the identity provider at the first token: it starts before the network is up. `gateway stop` and `gateway start` stop and start it, `gateway uninstall` removes the service. `logout` stops the gateway, through a route that only this account can use; `uninstall` also removes its service.
 
 ## [0.5.1] - 2026-12-11
 
