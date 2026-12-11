@@ -5,7 +5,7 @@ import { AGENT_IDS, isAgentId, type AgentAdapter, type AgentId } from './agents/
 import { COZY_KEYS, matrixKey, OIDC_REFRESH_KEY } from './grants.js';
 import { openVault } from './vault.js';
 import type { TwakeAiConfig } from './config.js';
-import { gatewayFile, gatewayStateFile, gatewayStopFile } from './gateway-clients.js';
+import { gatewayFile, gatewayLog, gatewayStateFile, gatewayStopFile } from './gateway-clients.js';
 import { prefixDir } from './installer.js';
 import { journalFile } from './journal.js';
 import type { AppPaths } from './paths.js';
@@ -24,11 +24,24 @@ export async function uninstallPlan(config: TwakeAiConfig, adapters: Record<Agen
 /**
  * Removes the private prefix, the configuration, the secrets file, the cache and the journal; the Chat stores on request.
  * keepConfig: entries left in agents stay recorded, so that uninstall --force can still remove them.
+ * keepGatewayState: a gateway that did not stop can still be stopped, by the token in its state.
  */
-export async function removeFiles(paths: AppPaths, deleteChatStores: boolean, keepConfig = false): Promise<string[]> {
+export async function removeFiles(paths: AppPaths, deleteChatStores: boolean, keepConfig = false, keepGatewayState = false): Promise<string[]> {
   // only what mcp-twake-ai put there: the cache or state folder may be shared (XDG_CACHE_HOME = XDG_DATA_HOME, TWAKE_AI_HOME=$HOME)
   // the gateway's clients go whatever is kept: nothing remains to let them in
-  const targets = [prefixDir(paths), ...(keepConfig ? [] : [paths.configFile]), gatewayFile(paths), gatewayStateFile(paths), gatewayStopFile(paths), paths.vaultFile, paths.tokensDir, journalFile(paths), `${journalFile(paths)}.1`, paths.locksDir];
+  const targets = [
+    prefixDir(paths),
+    ...(keepConfig ? [] : [paths.configFile]),
+    gatewayFile(paths),
+    ...(keepGatewayState ? [] : [gatewayStateFile(paths)]),
+    gatewayStopFile(paths),
+    gatewayLog(paths),
+    paths.vaultFile,
+    paths.tokensDir,
+    journalFile(paths),
+    `${journalFile(paths)}.1`,
+    paths.locksDir,
+  ];
   if (deleteChatStores) targets.push(join(paths.dataDir, 'chat'));
   for (const target of targets) await rm(target, { recursive: true, force: true });
   // then its own folders, once empty

@@ -40,8 +40,8 @@ import { userInfo } from 'node:os';
 import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATTENDED_NAME, writeCliSettings } from './cli-call.js';
 import { t } from './i18n.js';
 import { GATEWAY_USAGE, gatewayCommand } from './gateway-cli.js';
-import { DEFAULT_GATEWAY_PORT, gatewayAnswers, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
-import { detachProcess } from './gateway-service.js';
+import { DEFAULT_GATEWAY_PORT, gatewayAnswers, gatewayStateFile, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
+import { detachProcess, serviceInstalled, uninstallService, type ServicePlace } from './gateway-service.js';
 import { runFile, type FileRunner } from './run-file.js';
 
 export interface Io {
@@ -478,6 +478,11 @@ function serviceTools(d: CliDeps): { run: FileRunner; uid: number; detach(comman
   };
 }
 
+function servicePlace(d: CliDeps): ServicePlace {
+  const { run, uid } = serviceTools(d);
+  return { platform: d.platform, env: d.env, home: d.home, paths: d.paths, run, uid, fetch: d.fetch };
+}
+
 /** The command agents and token commands run: under npx, the copy installed in the prefix, never npx's cache (spec §5.3). */
 function agentCliPath(d: CliDeps): string {
   return isNpxCache(d.cliPath) ? selfInstalledCli(d.paths) : d.cliPath;
@@ -865,11 +870,21 @@ async function uninstallCommand(args: string[], io: Io, d: CliDeps): Promise<num
   const plans = config ? await uninstallPlan(config, adapters) : [];
   for (const { adapter, actions } of plans) printPlan(io, adapter, actions, () => force);
   const chat = join(d.paths.dataDir, 'chat');
+  const place = servicePlace(d);
+  if (await serviceInstalled(place)) io.stdout('Stop the gateway and remove its service, which starts it at login.\n');
   io.stdout(`${config ? 'Sign out of Twake.ai, then remove' : 'Remove'} ${prefixDir(d.paths)}, the configuration, the cache and the journal.\n`);
   io.stdout(values['delete-chat-stores'] ? `Delete the Twake Chat stores in ${chat}.\n` : `Twake Chat stores kept in ${chat} (add --delete-chat-stores to delete them).\n`);
   if (!values.yes) {
     io.stdout('Nothing was changed: run the same command with --yes to do it.\n');
     return 0;
+  }
+  // the gateway first: its service would start it again at the next login, without its files
+  let gatewayLeft = false;
+  try {
+    if (await uninstallService(place)) io.stdout('✓ Gateway service removed\n');
+  } catch (error) {
+    gatewayLeft = true;
+    io.stdout(`✗ Gateway: ${describeError(error)}\n`);
   }
   // the entries an agent still has (skipped, or its write failed) stay recorded
   const left: Record<string, { entries: Record<string, string> }> = {};
@@ -922,12 +937,14 @@ async function uninstallCommand(args: string[], io: Io, d: CliDeps): Promise<num
   if (chatServersLeft.length > 0) {
     io.stdout(`The shared Twake Chat server of ${chatServersLeft.join(', ')} still runs: the Twake Chat stores in ${chat} are kept. Stop it, then run uninstall again.\n`);
   }
+  // its state holds the one token that stops it: without it, nothing would
+  if (gatewayLeft) io.stdout(`The gateway may still run: ${gatewayStateFile(d.paths)} is kept, for \`mcp-twake-ai gateway stop\` to stop it. Then run uninstall again.\n`);
   const keepConfig = Object.keys(left).length > 0;
   if (keepConfig) {
     const remaining = await loadConfig(d.paths);
     if (remaining) await saveConfig(d.paths, { ...remaining, agents: left });
   }
-  await removeFiles(d.paths, deleteChatStores, keepConfig);
+  await removeFiles(d.paths, deleteChatStores, keepConfig, gatewayLeft);
   await removeShortcut({ platform: d.platform, env: d.env, home: d.home });
   if (keepConfig) {
     io.stdout(`Some entries are still in place and recorded in ${d.paths.configFile}: run uninstall --yes --force to remove them, or remove them by hand.\n`);
@@ -936,8 +953,8 @@ async function uninstallCommand(args: string[], io: Io, d: CliDeps): Promise<num
   // run from npx's cache, there is no global install to remove
   const command = isNpxCache(d.cliPath) ? '' : ' Remove the command itself with: npm uninstall -g mcp-twake-ai';
   io.stdout(`mcp-twake-ai is uninstalled.${deleteChatStores ? '' : ` Twake Chat stores kept in ${chat}.`}${command}\n`);
-  // the files are gone, but an authorization may still be alive at the server, or a Chat server still run: say so
-  return revocationFailed || chatServersLeft.length > 0 ? 1 : 0;
+  // the files are gone, but an authorization may still be alive at the server, a Chat server or the gateway still run
+  return revocationFailed || chatServersLeft.length > 0 || gatewayLeft ? 1 : 0;
 }
 
 const SERVICE_LABELS: Record<ServiceId, string> = { mail: 'Mail', dav: 'Calendar & contacts', drive: 'Drive', chat: 'Chat', space: 'Space', project: 'Project' };

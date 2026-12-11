@@ -983,6 +983,10 @@ describe('main: gateway', () => {
 
   it('loses its clients with uninstall, even without a configuration to read', async () => {
     const deps = await testDeps();
+    // no gateway answers here, whatever runs on this computer
+    deps.fetch = (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch;
     await allowGatewayClient(deps.paths, 'cedar', ['mail']);
     await (await recordGatewayState(deps.paths, 8790, new Date())).written();
     expect(await main(['uninstall', '--yes'], captureIo(), deps)).toBe(0);
@@ -1157,6 +1161,49 @@ describe('main: gateway', () => {
     const stop = captureIo();
     expect(await main(['gateway', 'stop'], stop, deps)).toBe(0);
     expect(stop.out).toBe('The gateway was not running.\n');
+  });
+
+  it('removes its service with uninstall, which says so first', async () => {
+    const { deps, ran } = await serviceDesktop('darwin');
+    expect(await main(['gateway', 'install'], captureIo(), deps)).toBe(0);
+    const plan = captureIo();
+    expect(await main(['uninstall'], plan, deps)).toBe(0);
+    expect(plan.out).toContain('Stop the gateway and remove its service, which starts it at login.\n');
+    ran.length = 0;
+    const done = captureIo();
+    expect(await main(['uninstall', '--yes'], done, deps)).toBe(0);
+    expect(done.out).toContain('✓ Gateway service removed\n');
+    expect(ran).toContain(`launchctl bootout gui/${process.getuid?.() ?? 0}/ai.twake.mcp-twake-ai.gateway`);
+    expect(await stat(join(deps.home, 'Library', 'LaunchAgents', 'ai.twake.mcp-twake-ai.gateway.plist')).then(() => true, () => false)).toBe(false);
+  });
+
+  it('keeps what stops the gateway when uninstall cannot stop it, and says what to do', { timeout: 30_000 }, async () => {
+    const deps = await testDeps();
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    // a gateway that answers, but refuses the token of the state file: not the one it drew
+    const running = await startGateway({
+      port: 0,
+      account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
+      keys: createLocalJWKSet({ keys: [] }),
+      clients: async () => ({}),
+      command: async () => {
+        throw new Error('no server in this test');
+      },
+      version: '0',
+      control: { token: 'a'.repeat(64), stop: () => {} },
+    });
+    try {
+      await (await recordGatewayState(deps.paths, running.port, new Date(), { control: 'b'.repeat(64) })).written();
+      const io = captureIo();
+      expect(await main(['uninstall', '--yes'], io, deps)).toBe(1);
+      expect(io.out).toContain('✗ Gateway: ');
+      // the one file that can stop it stays, and the user is told what to do with it
+      expect(await stat(gatewayStateFile(deps.paths)).then(() => true, () => false)).toBe(true);
+      expect(io.out).toContain('`mcp-twake-ai gateway stop`');
+      expect(io.out).toContain('run uninstall again');
+    } finally {
+      await running.close();
+    }
   });
 
   it('refuses what it cannot do with the usage, and keeps the list as it was', async () => {
