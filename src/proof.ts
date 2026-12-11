@@ -25,6 +25,20 @@ export async function proves(endpoint: Endpoint, token: string, expected: { pid?
 }
 
 /**
+ * fetch for the shared Chat server: every request, the token in it, goes only to a server that proves it holds the token
+ * (the server may have gone since the last one, and another account of this computer listen on its port), else
+ * NotOurServer; then the way the proof came, through the socket when the server listens on one.
+ */
+export function provenFetch(endpoint: Endpoint, token: string): typeof fetch {
+  return async (url, init) => {
+    const target = new URL(String(url));
+    target.search = '';
+    if (!(await proves({ url: target.href, socket: endpoint.socket }, token))) throw new NotOurServer(target.href);
+    return endpointFetch(endpoint)(url, init);
+  };
+}
+
+/**
  * What listens at the endpoint: 'ours' proved it holds the token; 'gone' refused the connection (a closed port, a socket
  * that is gone), or answered without the proof (another program took the port: ours is gone, since it never listens
  * without answering it); 'silent' did not answer in time, or the connection broke (a server too busy to answer may still
