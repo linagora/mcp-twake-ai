@@ -4,7 +4,9 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { saveConfig, loadConfig, type TwakeAiConfig } from '../src/config.js';
-import { allowGatewayClient, loadGatewayClients } from '../src/gateway-clients.js';
+import { createLocalJWKSet } from 'jose';
+import { allowGatewayClient, gatewayAnswers, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
+import { startGateway } from '../src/gateway.js';
 import { COZY_KEYS, matrixGrant, matrixKey, OIDC_GRANT, OIDC_REFRESH_KEY } from '../src/grants.js';
 import { withLock } from '../src/lock.js';
 import { refreshMatrix } from '../src/matrix.js';
@@ -86,6 +88,29 @@ describe('logout', () => {
     expect(result.done[0]).toBe('Clients of the gateway removed');
     expect(result.failed).toEqual([]);
     expect(await loadGatewayClients(paths)).toEqual({});
+  });
+
+  it('stops the gateway by its route, once its clients are removed', { timeout: 30_000 }, async () => {
+    const { paths, vault, config } = await signedIn();
+    await allowGatewayClient(paths, 'cedar', ['mail']);
+    const control = 'f'.repeat(64);
+    let gateway!: Awaited<ReturnType<typeof startGateway>>;
+    gateway = await startGateway({
+      port: 0,
+      account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
+      keys: createLocalJWKSet({ keys: [] }),
+      clients: () => loadGatewayClients(paths),
+      command: async () => {
+        throw new Error('no server in this test');
+      },
+      version: '0',
+      control: { token: control, stop: () => void gateway.close() },
+    });
+    await (await recordGatewayState(paths, gateway.port, new Date(), { control })).written();
+    const result = await logout({ paths, config, vault, http: {} });
+    expect(result.done.slice(0, 2)).toEqual(['Clients of the gateway removed', 'Gateway stopped']);
+    expect(result.failed).toEqual([]);
+    expect(await gatewayAnswers(gateway.url, fetch)).toBe(false);
   });
 
   it('goes on when a step fails, and says which one', async () => {

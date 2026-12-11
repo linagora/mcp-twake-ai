@@ -14,9 +14,9 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from
 import { afterEach, describe, expect, it } from 'vitest';
 import { saveConfig } from '../src/config.js';
 import { TwakeAiError } from '../src/errors.js';
-import { issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
+import { checkToken, issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
 import { gatewayCommand } from '../src/gateway-cli.js';
-import { allowGatewayClient, GATEWAY_AUDIENCE, type GatewayClients } from '../src/gateway-clients.js';
+import { allowGatewayClient, GATEWAY_AUDIENCE, gatewayAnswers, recordGatewayState, stopGateway, type GatewayClients } from '../src/gateway-clients.js';
 import { openVault } from '../src/vault.js';
 import { startFakeIdp } from './helpers/fake-idp.js';
 import { sampleConfig, sampleContext } from './helpers/sample-config.js';
@@ -245,13 +245,41 @@ describe('the gateway', () => {
   it("reads the identity provider's keys only from a discovery that speaks for it, over HTTPS", async () => {
     const idp = await startFakeIdp();
     closing.push(() => idp.close());
-    idp.metadataOverrides = { jwks_uri: `${idp.url}/jwks` };
-    expect(typeof (await issuerKeys(idp.url))).toBe('function');
+    const token = await idp.signAccessToken({ aud: GATEWAY_AUDIENCE, client_id: 'cedar', email: EMAIL });
+    expect(await checkToken(token, { issuer: idp.url, email: EMAIL }, issuerKeys(idp.url))).toEqual({ clientId: 'cedar' });
+    // read at the first token: the first key asked for reads the discovery
+    const firstKey = (issuer: string) => issuerKeys(issuer)({ alg: 'RS256', kid: 'idp-1' }, { payload: '', signature: '' });
     // keys named by a document that speaks for another issuer would sign tokens the gateway takes for this one's
-    idp.metadataOverrides = { issuer: 'https://other.example.com', jwks_uri: `${idp.url}/jwks` };
-    await expect(issuerKeys(idp.url)).rejects.toMatchObject({ code: 'bad_response' });
+    idp.metadataOverrides = { issuer: 'https://other.example.com' };
+    await expect(firstKey(idp.url)).rejects.toMatchObject({ code: 'bad_response' });
     // nor is the discovery read in plain http, but towards this computer
-    await expect(issuerKeys('http://sso.invalid')).rejects.toMatchObject({ code: 'insecure_endpoint' });
+    await expect(firstKey('http://sso.invalid')).rejects.toMatchObject({ code: 'insecure_endpoint' });
+  });
+
+  it('stops when its route is asked with the token it drew, and only then', { timeout: 30_000 }, async () => {
+    let stops = 0;
+    const token = 'b'.repeat(64);
+    const g = await gateway(undefined, { control: { token, stop: () => void stops++ } });
+    const stop = (headers: Record<string, string>) => raw(`${g.url}/control/stop`, headers, '');
+    for (const headers of [
+      {},
+      { authorization: `Bearer ${'c'.repeat(64)}` },
+      // a web page reaches it no more than the services, token or not
+      { authorization: `Bearer ${token}`, origin: 'https://evil.example.com' },
+      { authorization: `Bearer ${token}`, host: `rebound.example.com:${g.port}` },
+    ]) {
+      expect((await stop(headers)).status, JSON.stringify(headers)).toBe(403);
+    }
+    expect((await fetch(`${g.url}/control/stop`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
+    expect(stops).toBe(0);
+    expect((await stop({ authorization: `Bearer ${token}` })).status).toBe(202);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(stops).toBe(1);
+  });
+
+  it('has no route that stops it when it drew no token', { timeout: 30_000 }, async () => {
+    const g = await gateway();
+    expect((await raw(`${g.url}/control/stop`, { authorization: 'Bearer anything' }, '')).status).toBe(403);
   });
 });
 
@@ -304,5 +332,100 @@ describe('gateway serve', () => {
     expect((await raw(url, { authorization: `Bearer ${await tokenOf('alice@example.com')}` })).status).toBe(200);
     stop();
     expect(await served).toBe(0);
+  });
+
+  it('does not start when it cannot write the token that stops it', { timeout: 30_000 }, async () => {
+    const { paths } = await tempPaths();
+    await saveConfig(paths, sampleConfig);
+    // a file where its state folder goes: without gateway-state.json, neither `gateway stop` nor `logout` could stop it
+    await writeFile(paths.stateDir, 'not a folder');
+    const port = await freePort();
+    let stop = () => {};
+    const served = gatewayCommand(['serve', '--port', String(port)], {
+      paths,
+      env: {},
+      nodePath: process.execPath,
+      version: '0',
+      context: (config) => ({ ...sampleContext(paths), config }),
+      broker: async (config) => ({ paths, config, vault: await openVault(config.vault, paths), http: {}, now: () => Math.floor(Date.now() / 1000) }),
+      stdout: () => {},
+      stderr: () => {},
+      stopped: () => new Promise<void>((resolve) => (stop = resolve)),
+    });
+    closing.push(async () => {
+      stop();
+      await served.catch(() => {});
+    });
+    const still = new Promise<string>((resolve) => setTimeout(() => resolve('still serving'), 3_000));
+    const outcome = await Promise.race([served.then((code) => `ended with ${code}`, (error: Error) => error.message), still]);
+    expect(outcome).toContain('gateway-state.json');
+    // nor does it keep its port
+    await expect(fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource/mail`)).rejects.toThrow();
+  });
+});
+
+describe('issuerKeys', () => {
+  it('reads the keys at the first token, and again after a failure: the gateway starts before the network', { timeout: 30_000 }, async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwk: JWK = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
+    let up = false;
+    let asked = 0;
+    const idp = createServer((req, res) => {
+      const url = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+      if (req.url === '/.well-known/openid-configuration') {
+        asked++;
+        if (!up) return void res.writeHead(503).end();
+        // the discovery as sign-in reads it: its endpoints too
+        const endpoints = { authorization_endpoint: `${url}/authorize`, token_endpoint: `${url}/token`, userinfo_endpoint: `${url}/userinfo` };
+        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ issuer: url, ...endpoints, jwks_uri: `${url}/jwks` }));
+      }
+      if (req.url === '/jwks') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ keys: [jwk] }));
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => idp.listen(0, '127.0.0.1', resolve));
+    closing.push(() => new Promise((resolve) => idp.close(() => resolve())));
+    const issuer = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+    const keys = issuerKeys(issuer);
+    expect(asked).toBe(0);
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({ iss: issuer, aud: GATEWAY_AUDIENCE, iat: now, exp: now + 300, client_id: 'cedar', email: EMAIL })
+      .setProtectedHeader({ alg: 'RS256', kid: 'k1', typ: 'at+jwt' })
+      .sign(privateKey);
+    expect(await checkToken(token, { issuer, email: EMAIL }, keys)).toHaveProperty('refused');
+    up = true;
+    expect(await checkToken(token, { issuer, email: EMAIL }, keys)).toEqual({ clientId: 'cedar' });
+    expect(await checkToken(token, { issuer, email: EMAIL }, keys)).toEqual({ clientId: 'cedar' });
+    expect(asked).toBe(2);
+  });
+});
+
+describe('stopGateway', () => {
+  async function running() {
+    const { paths } = await tempPaths();
+    const token = 'd'.repeat(64);
+    let g!: Awaited<ReturnType<typeof gateway>>;
+    g = await gateway(undefined, { control: { token, stop: () => void g.close() } });
+    return { g, paths, token };
+  }
+
+  it("stops this account's gateway by its route, with the token it wrote", { timeout: 30_000 }, async () => {
+    const { g, paths, token } = await running();
+    await (await recordGatewayState(paths, g.port, new Date(), { pid: process.pid, control: token })).written();
+    expect(await stopGateway(paths, fetch)).toBe('stopped');
+    expect(await gatewayAnswers(g.url, fetch)).toBe(false);
+    // nothing to stop any more
+    expect(await stopGateway(paths, fetch)).toBe('not running');
+  });
+
+  it('refuses to say a gateway stopped when it refused', { timeout: 30_000 }, async () => {
+    const { g, paths } = await running();
+    await (await recordGatewayState(paths, g.port, new Date(), { control: 'e'.repeat(64) })).written();
+    await expect(stopGateway(paths, fetch)).rejects.toThrow(/did not agree to stop \(403\)/);
+    expect(await gatewayAnswers(g.url, fetch)).toBe(true);
+  });
+
+  it('finds nothing to stop when no gateway ran here', async () => {
+    const { paths } = await tempPaths();
+    expect(await stopGateway(paths, fetch)).toBe('not running');
   });
 });

@@ -27,7 +27,7 @@ import { readText } from '../src/agents/config-file.js';
 import { journalFile } from '../src/journal.js';
 import { scriptedPrompter } from './helpers/scripted-prompter.js';
 import { cursorConfig, vscodeConfig } from '../src/agents/locations.js';
-import { allowGatewayClient, gatewayFile, gatewayStateFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
+import { allowGatewayClient, gatewayFile, gatewayStateFile, gatewayStopFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
 import { startGateway } from '../src/gateway.js';
 import { createLocalJWKSet } from 'jose';
 
@@ -983,11 +983,17 @@ describe('main: gateway', () => {
 
   it('loses its clients with uninstall, even without a configuration to read', async () => {
     const deps = await testDeps();
+    // no gateway answers here, whatever runs on this computer
+    deps.fetch = (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch;
     await allowGatewayClient(deps.paths, 'cedar', ['mail']);
     await (await recordGatewayState(deps.paths, 8790, new Date())).written();
     expect(await main(['uninstall', '--yes'], captureIo(), deps)).toBe(0);
     expect(await stat(gatewayFile(deps.paths)).then(() => true, () => false)).toBe(false);
     expect(await stat(gatewayStateFile(deps.paths)).then(() => true, () => false)).toBe(false);
+    // nor the stop it asked on the way
+    expect(await stat(gatewayStopFile(deps.paths)).then(() => true, () => false)).toBe(false);
   });
 
   it('shows in status whether the gateway answers, then its clients and their last call', { timeout: 30_000 }, async () => {
@@ -1015,7 +1021,93 @@ describe('main: gateway', () => {
     const down = captureIo();
     // a gateway started by hand may be stopped: said, without failing status
     expect(await main(['status', '--no-start'], down, deps)).toBe(0);
-    expect(down.out).toContain(`! Gateway: not answering at ${running.url} (mcp-twake-ai gateway serve starts it)\n`);
+    expect(down.out).toContain(`! Gateway: not answering at ${running.url} (mcp-twake-ai gateway start starts it)\n`);
+  });
+
+  /** A computer whose service manager only records what it is told, and whose gateway answers once something started it. */
+  async function serviceDesktop(platform: NodeJS.Platform) {
+    const deps = await testDeps();
+    const ran: string[] = [];
+    const detached: string[][] = [];
+    const gateway = { up: false, inRunKey: false };
+    deps.platform = platform;
+    deps.serviceRunner = async (file, args) => {
+      const command = [file, ...args].join(' ');
+      ran.push(command);
+      if (/^(launchctl (bootstrap|kickstart)|systemctl --user (re)?start)/.test(command)) gateway.up = true;
+      if (/^(launchctl bootout|systemctl --user disable)/.test(command)) gateway.up = false;
+      if (file === 'reg' && args[0] === 'add') gateway.inRunKey = true;
+      if (file === 'reg' && args[0] === 'delete') gateway.inRunKey = false;
+      if (file === 'reg' && args[0] === 'query' && !gateway.inRunKey) throw new Error('reg: the value does not exist');
+      return { stdout: '', stderr: '' };
+    };
+    deps.detach = async (command, args) => {
+      detached.push([command, ...args]);
+      gateway.up = true;
+    };
+    const passThrough = deps.fetch;
+    deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/oauth-protected-resource/mail') && /^http:\/\/127\.0\.0\.1:(8790|9000)\//.test(url)) {
+        if (gateway.up) return Response.json({ resource_name: 'Twake Mail (read-only), through mcp-twake-ai' });
+        throw new TypeError('fetch failed');
+      }
+      return passThrough(input, init);
+    }) as typeof fetch;
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    return { deps, ran, detached, gateway };
+  }
+
+  it('installs its service on Linux, which starts it now and at each login, then uninstalls it', async () => {
+    const { deps, ran } = await serviceDesktop('linux');
+    const install = captureIo();
+    expect(await main(['gateway', 'install'], install, deps)).toBe(0);
+    expect(install.out).toBe('The gateway answers at http://127.0.0.1:8790, and starts at each login.\n');
+    expect(install.err).toContain('No client may use it yet: allow one with `mcp-twake-ai gateway allow <client_id>`.');
+    const unit = join(deps.home, '.config', 'systemd', 'user', 'mcp-twake-ai-gateway.service');
+    expect(await readFile(unit, 'utf8')).toContain('ExecStart="/usr/bin/node" "/opt/twake-ai/build/bin.js" "gateway" "supervise" "--port" "8790"');
+    expect(ran).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable mcp-twake-ai-gateway.service', 'systemctl --user restart mcp-twake-ai-gateway.service']);
+    const uninstall = captureIo();
+    expect(await main(['gateway', 'uninstall'], uninstall, deps)).toBe(0);
+    expect(uninstall.out).toBe('The gateway is stopped, and no longer starts at login.\n');
+    expect(await stat(unit).then(() => true, () => false)).toBe(false);
+    const again = captureIo();
+    expect(await main(['gateway', 'uninstall'], again, deps)).toBe(0);
+    expect(again.out).toBe('The gateway service was not installed.\n');
+  });
+
+  it('installs its service on Windows in the Run key, and starts its supervisor now', async () => {
+    const { deps, ran, detached } = await serviceDesktop('win32');
+    deps.env = { TWAKE_AI_HOME: deps.paths.configDir };
+    const install = captureIo();
+    expect(await main(['gateway', 'install', '--port', '9000'], install, deps)).toBe(0);
+    expect(install.out).toBe('The gateway answers at http://127.0.0.1:9000, and starts at each login.\n');
+    // the Run key carries no environment
+    expect(install.err).toContain('TWAKE_AI_HOME is not seen by the gateway started at login');
+    expect(ran).toEqual([
+      'reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v mcp-twake-ai gateway /t REG_SZ /d /usr/bin/node /opt/twake-ai/build/bin.js gateway start --port 9000 --no-wait /f',
+    ]);
+    expect(detached).toEqual([['/usr/bin/node', '/opt/twake-ai/build/bin.js', 'gateway', 'supervise', '--port', '9000']]);
+  });
+
+  it('starts its supervisor without a service, waits until it answers, and says when it already does', async () => {
+    const { deps, detached } = await serviceDesktop('darwin');
+    const start = captureIo();
+    expect(await main(['gateway', 'start'], start, deps)).toBe(0);
+    expect(start.out).toBe('The gateway answers at http://127.0.0.1:8790.\n');
+    expect(detached).toEqual([['/usr/bin/node', '/opt/twake-ai/build/bin.js', 'gateway', 'supervise', '--port', '8790']]);
+    const again = captureIo();
+    expect(await main(['gateway', 'start'], again, deps)).toBe(0);
+    expect(again.out).toBe('The gateway already answers at http://127.0.0.1:8790.\n');
+    expect(detached).toHaveLength(1);
+  });
+
+  it('returns at once with --no-wait, as at login on Windows', async () => {
+    const { deps, detached } = await serviceDesktop('win32');
+    const start = captureIo();
+    expect(await main(['gateway', 'start', '--no-wait'], start, deps)).toBe(0);
+    expect(start.out).toBe('');
+    expect(detached).toHaveLength(1);
   });
 
   it('shows in status a gateway that answers without a client, and nothing of it once stopped', { timeout: 30_000 }, async () => {
@@ -1064,9 +1156,74 @@ describe('main: gateway', () => {
     await running.close();
   });
 
+  it('says when there is no gateway to stop', async () => {
+    const deps = await testDeps();
+    const stop = captureIo();
+    expect(await main(['gateway', 'stop'], stop, deps)).toBe(0);
+    expect(stop.out).toBe('The gateway was not running.\n');
+  });
+
+  it('removes its service with uninstall, which says so first', async () => {
+    const { deps, ran } = await serviceDesktop('darwin');
+    expect(await main(['gateway', 'install'], captureIo(), deps)).toBe(0);
+    const plan = captureIo();
+    expect(await main(['uninstall'], plan, deps)).toBe(0);
+    expect(plan.out).toContain('Stop the gateway and remove its service, which starts it at login.\n');
+    ran.length = 0;
+    const done = captureIo();
+    expect(await main(['uninstall', '--yes'], done, deps)).toBe(0);
+    expect(done.out).toContain('✓ Gateway service removed\n');
+    expect(ran).toContain(`launchctl bootout gui/${process.getuid?.() ?? 0}/ai.twake.mcp-twake-ai.gateway`);
+    expect(await stat(join(deps.home, 'Library', 'LaunchAgents', 'ai.twake.mcp-twake-ai.gateway.plist')).then(() => true, () => false)).toBe(false);
+  });
+
+  it('keeps what stops the gateway when uninstall cannot stop it, and says what to do', { timeout: 30_000 }, async () => {
+    const deps = await testDeps();
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    // a gateway that answers, but refuses the token of the state file: not the one it drew
+    const running = await startGateway({
+      port: 0,
+      account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
+      keys: createLocalJWKSet({ keys: [] }),
+      clients: async () => ({}),
+      command: async () => {
+        throw new Error('no server in this test');
+      },
+      version: '0',
+      control: { token: 'a'.repeat(64), stop: () => {} },
+    });
+    try {
+      await (await recordGatewayState(deps.paths, running.port, new Date(), { control: 'b'.repeat(64) })).written();
+      const io = captureIo();
+      expect(await main(['uninstall', '--yes'], io, deps)).toBe(1);
+      expect(io.out).toContain('✗ Gateway: ');
+      // the one file that can stop it stays, and the user is told what to do with it
+      expect(await stat(gatewayStateFile(deps.paths)).then(() => true, () => false)).toBe(true);
+      expect(io.out).toContain('`mcp-twake-ai gateway stop`');
+      expect(io.out).toContain('run uninstall again');
+    } finally {
+      await running.close();
+    }
+  });
+
   it('refuses what it cannot do with the usage, and keeps the list as it was', async () => {
     const deps = await testDeps();
-    for (const argv of [['gateway'], ['gateway', 'open'], ['gateway', 'allow'], ['gateway', 'allow', 'a', 'b'], ['gateway', 'allow', 'cedar', '--services', 'chat'], ['gateway', 'allow', 'cedar', '--services', ''], ['gateway', 'allow', 'ce dar'], ['gateway', 'allow', 'cedar', '--port', '70000'], ['gateway', 'serve', 'now']]) {
+    for (const argv of [
+      ['gateway'],
+      ['gateway', 'open'],
+      ['gateway', 'allow'],
+      ['gateway', 'allow', 'a', 'b'],
+      ['gateway', 'allow', 'cedar', '--services', 'chat'],
+      ['gateway', 'allow', 'cedar', '--services', ''],
+      ['gateway', 'allow', 'ce dar'],
+      ['gateway', 'allow', 'cedar', '--port', '70000'],
+      ['gateway', 'serve', 'now'],
+      ['gateway', 'install', '--port', '0'],
+      ['gateway', 'uninstall', 'now'],
+      ['gateway', 'start', '--wait'],
+      ['gateway', 'stop', 'now'],
+      ['gateway', 'supervise', 'now'],
+    ]) {
       const io = captureIo();
       expect(await main(argv, io, deps), argv.join(' ')).toBe(2);
       // a wrong value is named, as allow-unattended names a wrong name; the rest shows the usage
