@@ -135,7 +135,8 @@ describe('the gateway', () => {
   });
 
   it('serves the tools that read, and refuses the others even by name', { timeout: 30_000 }, async () => {
-    const g = await gateway();
+    const calls: string[] = [];
+    const g = await gateway(undefined, { called: (clientId, service) => void calls.push(`${clientId} ${service}`) });
     const client = await connect(`${g.url}/mail`, await g.sign());
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['read_me']);
     const read = await client.callTool({ name: 'read_me', arguments: {} });
@@ -144,6 +145,8 @@ describe('the gateway', () => {
     await expect(client.callTool({ name: 'no_hint', arguments: {} })).rejects.toThrow(/only offers the tools that read/);
     expect(existsSync(g.wrote)).toBe(false);
     expect(g.lines.some((line) => line.startsWith('gateway cedar mail read_me → ok'))).toBe(true);
+    // every call counts as the client's last one, refused or not
+    expect(calls).toEqual(['cedar mail', 'cedar mail', 'cedar mail']);
   });
 
   it('answers each call with what to do once the session has expired, without asking the server', { timeout: 30_000 }, async () => {

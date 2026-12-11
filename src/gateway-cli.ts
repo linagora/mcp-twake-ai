@@ -12,7 +12,9 @@ import {
   GATEWAY_SERVICES,
   isGatewayService,
   loadGatewayClients,
+  recordGatewayState,
   removeGatewayClient,
+  type GatewayStateRecorder,
 } from './gateway-clients.js';
 import type { GatewayAccount } from './gateway.js';
 import { entryPoint } from './installer.js';
@@ -107,6 +109,8 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       const { issuerKeys, startGateway } = await import('./gateway.js');
       const own = Object.fromEntries(Object.entries(d.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
       const broker = await d.broker(config);
+      // written once the gateway listens: status must not show one that could not start
+      let state: GatewayStateRecorder | undefined;
       const gateway = await startGateway({
         port: port(values.port),
         account,
@@ -118,10 +122,13 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
         journal: (line) => void journal(d.paths, line),
         // the token the server would ask for, from the cache or renewed under the lock it shares with the servers
         session: async (service) => void (await getToken(service, broker)),
+        called: (clientId, service) => state?.called(clientId, service, new Date()),
       });
+      state = await recordGatewayState(d.paths, gateway.port, new Date());
       d.stderr(`mcp-twake-ai gateway: ${GATEWAY_SERVICES.map((s) => `${gateway.url}/${s}`).join(', ')}\n`);
       await (d.stopped ?? signalled)();
       await gateway.close();
+      await state.written();
       return 0;
     }
     default:

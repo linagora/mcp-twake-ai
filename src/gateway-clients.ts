@@ -67,3 +67,62 @@ export async function removeGatewayClient(paths: AppPaths, clientId: string): Pr
   await saveGatewayClients(paths, clients);
   return true;
 }
+
+// --- what the gateway says of itself, for `status` (gateway-state.json, in the state folder) ---
+
+const StateFileSchema = z.object({
+  version: z.literal(1),
+  port: z.number().int(),
+  startedAt: z.string(),
+  calls: z.record(z.string(), z.object({ at: z.string(), service: z.enum(SERVICE_IDS) })),
+});
+export type GatewayState = z.infer<typeof StateFileSchema>;
+
+export const gatewayStateFile = (paths: AppPaths) => join(paths.stateDir, 'gateway-state.json');
+
+/** Undefined when no gateway ran here, or its file cannot be read: it only informs `status`. */
+export async function readGatewayState(paths: AppPaths): Promise<GatewayState | undefined> {
+  try {
+    const parsed = StateFileSchema.safeParse(await readPrivateJson(gatewayStateFile(paths)));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface GatewayStateRecorder {
+  called(clientId: string, service: ServiceId, at: Date): void;
+  /** resolves once what was recorded is written */
+  written(): Promise<void>;
+}
+
+/** Kept by `gateway serve`: where it listens and since when, then the last call of each client, one write at a time. */
+export async function recordGatewayState(paths: AppPaths, port: number, startedAt: Date): Promise<GatewayStateRecorder> {
+  const state: GatewayState = { version: 1, port, startedAt: startedAt.toISOString(), calls: (await readGatewayState(paths))?.calls ?? {} };
+  let writing = Promise.resolve();
+  const save = () => {
+    const text = `${JSON.stringify(state, null, 2)}\n`;
+    // a write that fails costs status a line, never a call
+    writing = writing.then(() => writePrivateFile(gatewayStateFile(paths), text)).catch(() => undefined);
+  };
+  save();
+  return {
+    called(clientId, service, at) {
+      state.calls[clientId] = { at: at.toISOString(), service };
+      save();
+    },
+    written: () => writing,
+  };
+}
+
+/** Whether a gateway of mcp-twake-ai answers at this address: its metadata, which needs no token. */
+export async function gatewayAnswers(url: string, fetchFn: typeof fetch): Promise<boolean> {
+  try {
+    const answer = await fetchFn(`${url}/.well-known/oauth-protected-resource/mail`, { signal: AbortSignal.timeout(2_000) });
+    if (!answer.ok) return false;
+    const body = (await answer.json()) as { resource_name?: unknown };
+    return typeof body.resource_name === 'string' && body.resource_name.includes('mcp-twake-ai');
+  } catch {
+    return false;
+  }
+}

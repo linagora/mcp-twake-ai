@@ -40,6 +40,7 @@ import { userInfo } from 'node:os';
 import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATTENDED_NAME, writeCliSettings } from './cli-call.js';
 import { t } from './i18n.js';
 import { GATEWAY_USAGE, gatewayCommand } from './gateway-cli.js';
+import { DEFAULT_GATEWAY_PORT, gatewayAnswers, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
 
 export interface Io {
   stdout(text: string): void;
@@ -735,6 +736,28 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
   if (d.accountHome !== undefined) {
     const allowed = await readCliSettings(cliSettingsFile(d.platform, d.accountHome)).then((s) => s.allowedUnattended, () => []);
     if (allowed.length) io.stdout(`Allowed to write without a terminal: ${allowed.join(', ')}\n`);
+  }
+  // the gateway, once a client is allowed or once it has started (it writes its state at each start): whether it
+  // answers, then each client and its last call (#49); stopped and without a client, it serves no one
+  let gatewayClients: GatewayClients | undefined;
+  try {
+    gatewayClients = await loadGatewayClients(d.paths);
+  } catch (error) {
+    report({ ok: false, detail: describeError(error) }, 'Gateway');
+  }
+  const withClients = Object.keys(gatewayClients ?? {}).length > 0;
+  const state = await readGatewayState(d.paths);
+  if (withClients || state) {
+    const url = `http://127.0.0.1:${state?.port ?? DEFAULT_GATEWAY_PORT}`;
+    const answers = await gatewayAnswers(url, d.fetch);
+    if (answers) io.stdout(`✓ Gateway: answering at ${url}${state ? `, since ${state.startedAt}` : ''}\n`);
+    else if (withClients) io.stdout(`! Gateway: not answering at ${url} (mcp-twake-ai gateway serve starts it)\n`);
+    for (const [clientId, { services }] of Object.entries(gatewayClients ?? {})) {
+      const last = state?.calls[clientId];
+      io.stdout(`  ${clientId}: ${services.join(', ')}; ${last ? `last call ${last.at} (${last.service})` : 'no call yet'}\n`);
+    }
+    // an unreadable list was reported above: it does not mean no client
+    if (answers && gatewayClients !== undefined && !withClients) io.stdout('  no client allowed: `mcp-twake-ai gateway allow <client_id>` lets one in\n');
   }
   const adapters = await createAdapters({ platform: d.platform, env: d.env, home: d.home, now: () => new Date(d.now() * 1000) });
   const wanted = values.agents === undefined ? (Object.keys(config.agents ?? {}).filter(isAgentId) as AgentId[]) : values.agents.split(',').map((name) => name.trim());

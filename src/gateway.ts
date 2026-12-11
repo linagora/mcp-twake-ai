@@ -196,6 +196,8 @@ export interface GatewayOptions {
    * call then says so itself, whatever the server behind would have answered.
    */
   session?: (service: ServiceId) => Promise<void>;
+  /** each call of an allowed client, whatever its outcome: `status` shows the last one */
+  called?: (clientId: string, service: ServiceId) => void;
   /** a server with no call for this long is stopped (default 10 min) */
   idleMs?: number;
 }
@@ -257,6 +259,7 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const started = Date.now();
       const name = request.params.name;
+      options.called?.(clientId, service);
       try {
         await upstream(service).assertServed(name);
         try {
