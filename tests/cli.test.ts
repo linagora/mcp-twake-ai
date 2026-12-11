@@ -8,7 +8,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { main, readLineFrom, type CliDeps, type Io } from '../src/cli.js';
 import { writePrivateFile } from '../src/files.js';
 import { chooseVault, openVault } from '../src/vault.js';
-import { OIDC_REFRESH_KEY } from '../src/grants.js';
+import { matrixKey, OIDC_REFRESH_KEY } from '../src/grants.js';
 import { CANCEL } from './helpers/scripted-prompter.js';
 import { startFakeIdp, type FakeIdp } from './helpers/fake-idp.js';
 import { tempPaths } from './helpers/tmp.js';
@@ -1054,9 +1054,15 @@ describe('main: gateway', () => {
         if (gateway.up) return Response.json({ resource_name: 'Twake Mail (read-only), through mcp-twake-ai' });
         throw new TypeError('fetch failed');
       }
+      // the homeserver signs the gateway's Chat device out (logout, uninstall)
+      if (url.endsWith('/_matrix/client/v3/logout')) return Response.json({});
       return passThrough(input, init);
     }) as typeof fetch;
     expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    // its Twake Chat device already signed in, as the first `gateway install` leaves it
+    const config = (await loadConfig(deps.paths))!;
+    await saveConfig(deps.paths, { ...config, chat: { gateway: { userId: '@alice:example.com', deviceId: 'GATEWAYDEVICE' } } });
+    await (await openVault(config.vault, deps.paths)).set(matrixKey('gateway', 'access_token'), 'syt-gateway');
     return { deps, ran, detached, gateway };
   }
 
@@ -1076,6 +1082,28 @@ describe('main: gateway', () => {
     const again = captureIo();
     expect(await main(['gateway', 'uninstall'], again, deps)).toBe(0);
     expect(again.out).toBe('The gateway service was not installed.\n');
+  });
+
+  it('connects Twake Chat for the gateway once its service is installed, unless it already is', async () => {
+    const synapse = await startFakeSynapse();
+    try {
+      const { deps } = await serviceDesktop('linux');
+      const config = (await loadConfig(deps.paths))!;
+      await saveConfig(deps.paths, { ...config, chat: {}, environment: { ...config.environment, matrix: { homeserver: synapse.url } } });
+      const install = captureIo();
+      // the address the browser comes back to, pasted
+      deps.readLine = async () => {
+        const url = /(http:\/\/127\.0\.0\.1:\d+\/_matrix\S+)/.exec(install.out)?.[1] ?? '';
+        return (await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '';
+      };
+      expect(await main(['gateway', 'install'], install, deps)).toBe(0);
+      expect(install.out).toContain('Twake Chat connected for gateway as @alice:example.com (device DEVICE1).');
+      const again = captureIo();
+      expect(await main(['gateway', 'install'], again, deps)).toBe(0);
+      expect(again.out).toBe('The gateway answers at http://127.0.0.1:8790, and starts at each login.\n');
+    } finally {
+      await synapse.close();
+    }
   });
 
   it('installs its service on Windows in the Run key, and starts its supervisor now', async () => {

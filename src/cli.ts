@@ -264,6 +264,7 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
         version: packageVersion(),
         context: (config) => catalogContext(config, deps),
         broker: async (config) => ({ paths: deps.paths, config, vault: await openVault(config.vault, deps.paths), http: { fetch: deps.fetch, now: deps.now, sleep: deps.sleep }, now: deps.now }),
+        connectChat: async (agent) => void (await connectService({ chat: true, agent }, io, deps)),
         stdout: (text) => io.stdout(text),
         stderr: (text) => io.stderr(text),
       });

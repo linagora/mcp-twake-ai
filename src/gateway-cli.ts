@@ -63,6 +63,8 @@ export interface GatewayCliDeps {
   context: (config: TwakeAiConfig) => CatalogContext;
   /** the broker of the account, which tells whether a service can still get a token */
   broker: (config: TwakeAiConfig) => Promise<BrokerDeps>;
+  /** connects Twake Chat for an agent, as `login --chat --agent` does */
+  connectChat(agent: string): Promise<void>;
   stdout(text: string): void;
   stderr(text: string): void;
   /** resolves when the gateway or its supervisor must stop (a signal) */
@@ -154,6 +156,8 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       );
       // the Run key carries no environment: the gateway started at login finds its files where the account's are
       if (d.platform === 'win32' && d.env.TWAKE_AI_HOME) d.stderr('TWAKE_AI_HOME is not seen by the gateway started at login: set it for your account (setx TWAKE_AI_HOME ...).\n');
+      // then the gateway's own Twake Chat device, signed in once
+      if (!(await configured(d.paths)).chat?.[GATEWAY_AGENT]) await d.connectChat(GATEWAY_AGENT);
       if (Object.keys(await loadGatewayClients(d.paths)).length === 0) d.stderr('No client may use it yet: allow one with `mcp-twake-ai gateway allow <client_id>`.\n');
       return 0;
     }
