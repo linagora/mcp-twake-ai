@@ -27,7 +27,7 @@ import { readText } from '../src/agents/config-file.js';
 import { journalFile } from '../src/journal.js';
 import { scriptedPrompter } from './helpers/scripted-prompter.js';
 import { cursorConfig, vscodeConfig } from '../src/agents/locations.js';
-import { loadGatewayClients } from '../src/gateway-clients.js';
+import { allowGatewayClient, gatewayFile, loadGatewayClients } from '../src/gateway-clients.js';
 
 const run = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -977,6 +977,13 @@ describe('main: gateway', () => {
     const again = captureIo();
     expect(await main(['gateway', 'remove', 'cedar'], again, deps)).toBe(0);
     expect(again.out).toBe('cedar was not allowed.\n');
+  });
+
+  it('loses its clients with uninstall, even without a configuration to read', async () => {
+    const deps = await testDeps();
+    await allowGatewayClient(deps.paths, 'cedar', ['mail']);
+    expect(await main(['uninstall', '--yes'], captureIo(), deps)).toBe(0);
+    expect(await stat(gatewayFile(deps.paths)).then(() => true, () => false)).toBe(false);
   });
 
   it('refuses what it cannot do with the usage, and keeps the list as it was', async () => {
