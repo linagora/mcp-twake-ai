@@ -248,6 +248,7 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
         nodePath: deps.nodePath,
         version: packageVersion(),
         context: (config) => catalogContext(config, deps),
+        broker: async (config) => ({ paths: deps.paths, config, vault: await openVault(config.vault, deps.paths), http: { fetch: deps.fetch, now: deps.now, sleep: deps.sleep }, now: deps.now }),
         stdout: (text) => io.stdout(text),
         stderr: (text) => io.stderr(text),
       });

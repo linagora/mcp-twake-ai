@@ -1,6 +1,6 @@
 /** `mcp-twake-ai gateway serve|allow|remove` (linagora/mcp-twake-ai#49). */
 import { parseArgs } from 'node:util';
-import type { ServiceId } from './broker.js';
+import { getToken, type BrokerDeps, type ServiceId } from './broker.js';
 import { serviceEnv, type CatalogContext } from './catalog.js';
 import { loadConfig, type TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
@@ -30,6 +30,8 @@ export interface GatewayCliDeps {
   nodePath: string;
   version: string;
   context: (config: TwakeAiConfig) => CatalogContext;
+  /** the broker of the account, which tells whether a service can still get a token */
+  broker: (config: TwakeAiConfig) => Promise<BrokerDeps>;
   stdout(text: string): void;
   stderr(text: string): void;
   /** resolves when the gateway must stop (a signal) */
@@ -104,6 +106,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       // the server, the SDK and jose are loaded here only: every other command, `token` first, starts without them
       const { issuerKeys, startGateway } = await import('./gateway.js');
       const own = Object.fromEntries(Object.entries(d.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+      const broker = await d.broker(config);
       const gateway = await startGateway({
         port: port(values.port),
         account,
@@ -113,6 +116,8 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
         command: async (service) => ({ command: d.nodePath, args: [await entryPoint(d.paths, service)], env: { ...serviceEnv(service, 'gateway', d.context(config)), ...own } }),
         version: d.version,
         journal: (line) => void journal(d.paths, line),
+        // the token the server would ask for, from the cache or renewed under the lock it shares with the servers
+        session: async (service) => void (await getToken(service, broker)),
       });
       d.stderr(`mcp-twake-ai gateway: ${GATEWAY_SERVICES.map((s) => `${gateway.url}/${s}`).join(', ')}\n`);
       await (d.stopped ?? signalled)();

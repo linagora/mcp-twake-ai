@@ -156,11 +156,15 @@ class Upstream {
     return this.tools;
   }
 
-  async call(name: string, args: Record<string, unknown> | undefined): Promise<CallToolResult> {
-    // the gateway checks the name itself: a server is never asked to run a tool it did not list as one that reads
+  /** The gateway checks the name itself: a server is never asked to run a tool it did not list as one that reads. */
+  async assertServed(name: string): Promise<void> {
     if (!(await this.readTools()).some((tool) => tool.name === name)) {
       throw new McpError(ErrorCode.InvalidParams, `${name} is not served by the gateway, which only offers the tools that read.`);
     }
+  }
+
+  async call(name: string, args: Record<string, unknown> | undefined): Promise<CallToolResult> {
+    await this.assertServed(name);
     const client = await this.connect();
     this.touch();
     return (await client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true })) as CallToolResult;
@@ -187,6 +191,11 @@ export interface GatewayOptions {
   version: string;
   /** one line per call and per refused token: never an argument, a result or a token */
   journal?: (line: string) => void;
+  /**
+   * Rejects when the account can give no token to this service (signed out, session expired), with what to do: each
+   * call then says so itself, whatever the server behind would have answered.
+   */
+  session?: (service: ServiceId) => Promise<void>;
   /** a server with no call for this long is stopped (default 10 min) */
   idleMs?: number;
 }
@@ -249,6 +258,13 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
       const started = Date.now();
       const name = request.params.name;
       try {
+        await upstream(service).assertServed(name);
+        try {
+          await options.session?.(service);
+        } catch (error) {
+          log(`gateway ${clientId} ${service} ${name} → no session (${Date.now() - started} ms)`);
+          return { content: [{ type: 'text', text: (error as Error).message }], isError: true };
+        }
         const result = await upstream(service).call(name, request.params.arguments);
         log(`gateway ${clientId} ${service} ${name} → ${result.isError ? 'error' : 'ok'} (${Date.now() - started} ms)`);
         return result;

@@ -146,6 +146,25 @@ describe('the gateway', () => {
     expect(g.lines.some((line) => line.startsWith('gateway cedar mail read_me → ok'))).toBe(true);
   });
 
+  it('answers each call with what to do once the session has expired, without asking the server', { timeout: 30_000 }, async () => {
+    const asked: string[] = [];
+    const g = await gateway(undefined, {
+      session: async (service) => {
+        asked.push(service);
+        throw new TwakeAiError('login_required', 'No Twake session on this computer: run `mcp-twake-ai login`.');
+      },
+    });
+    const client = await connect(`${g.url}/mail`, await g.sign());
+    const result = await client.callTool({ name: 'read_me', arguments: {} });
+    expect(result.isError).toBe(true);
+    expect((result.content as { text: string }[])[0].text).toBe('No Twake session on this computer: run `mcp-twake-ai login`.');
+    expect(asked).toEqual(['mail']);
+    // a tool the gateway does not serve is refused as such, session or not
+    await expect(client.callTool({ name: 'write_me', arguments: {} })).rejects.toThrow(/only offers the tools that read/);
+    expect(asked).toEqual(['mail']);
+    expect(g.lines.some((line) => line.startsWith('gateway cedar mail read_me → no session'))).toBe(true);
+  });
+
   it('refuses a token that is not for it, or not for this account', { timeout: 30_000 }, async () => {
     const g = await gateway();
     const other = (await keys()).privateKey;
