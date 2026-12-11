@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { saveConfig, type TwakeAiConfig } from './config.js';
 import { deleteCozyClient } from './cozy.js';
 import { describeError } from './describe.js';
+import { gatewayFile } from './gateway-clients.js';
 import { COZY_GRANT, COZY_KEYS, matrixGrant, matrixKey, OIDC_GRANT, OIDC_REFRESH_KEY } from './grants.js';
 import { withLock } from './lock.js';
 import { deleteCachedToken, readCachedToken } from './token-cache.js';
@@ -20,8 +21,8 @@ export interface LogoutDeps {
 }
 
 /**
- * Revokes the Twake session, removes the Drive client, stops each agent's shared Chat server then signs its device
- * out, then forgets the secrets and the cached tokens (spec §7.3, shared-chat §3.3). Every step is tried even when
+ * Lets no client through the gateway any more, revokes the Twake session, removes the Drive client, stops each agent's
+ * shared Chat server then signs its device out, then forgets the secrets and the cached tokens (spec §7.3, shared-chat §3.3). Every step is tried even when
  * another one fails. chatServersLeft: the agents whose shared Chat server did not stop (their stores must stay).
  */
 export async function logout(d: LogoutDeps): Promise<{ done: string[]; failed: string[]; chatServersLeft: string[] }> {
@@ -46,6 +47,13 @@ export async function logout(d: LogoutDeps): Promise<{ done: string[]; failed: s
       failed.push(`${what}: ${describeError(error)}`);
     }
   };
+  // first the gateway, which reads its clients at each request: from now on it lets none in (#49)
+  try {
+    await rm(gatewayFile(d.paths));
+    done.push('Clients of the gateway removed');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed.push(`Gateway: ${describeError(error)}`);
+  }
   await underLock(OIDC_GRANT, 'Twake session', async () => {
     const refresh = await vault.get(OIDC_REFRESH_KEY);
     if (refresh) await attempt('Twake session revoked', 'Twake session', () => revokeToken(config.environment.oidc, config.oidc, refresh, http));

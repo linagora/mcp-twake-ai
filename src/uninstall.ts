@@ -5,6 +5,7 @@ import { AGENT_IDS, isAgentId, type AgentAdapter, type AgentId } from './agents/
 import { COZY_KEYS, matrixKey, OIDC_REFRESH_KEY } from './grants.js';
 import { openVault } from './vault.js';
 import type { TwakeAiConfig } from './config.js';
+import { gatewayFile, gatewayStateFile } from './gateway-clients.js';
 import { prefixDir } from './installer.js';
 import { journalFile } from './journal.js';
 import type { AppPaths } from './paths.js';
@@ -26,7 +27,8 @@ export async function uninstallPlan(config: TwakeAiConfig, adapters: Record<Agen
  */
 export async function removeFiles(paths: AppPaths, deleteChatStores: boolean, keepConfig = false): Promise<string[]> {
   // only what mcp-twake-ai put there: the cache or state folder may be shared (XDG_CACHE_HOME = XDG_DATA_HOME, TWAKE_AI_HOME=$HOME)
-  const targets = [prefixDir(paths), ...(keepConfig ? [] : [paths.configFile]), paths.vaultFile, paths.tokensDir, journalFile(paths), `${journalFile(paths)}.1`, paths.locksDir];
+  // the gateway's clients go whatever is kept: nothing remains to let them in
+  const targets = [prefixDir(paths), ...(keepConfig ? [] : [paths.configFile]), gatewayFile(paths), gatewayStateFile(paths), paths.vaultFile, paths.tokensDir, journalFile(paths), `${journalFile(paths)}.1`, paths.locksDir];
   if (deleteChatStores) targets.push(join(paths.dataDir, 'chat'));
   for (const target of targets) await rm(target, { recursive: true, force: true });
   // then its own folders, once empty

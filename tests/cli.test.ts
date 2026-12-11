@@ -27,6 +27,9 @@ import { readText } from '../src/agents/config-file.js';
 import { journalFile } from '../src/journal.js';
 import { scriptedPrompter } from './helpers/scripted-prompter.js';
 import { cursorConfig, vscodeConfig } from '../src/agents/locations.js';
+import { allowGatewayClient, gatewayFile, gatewayStateFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
+import { startGateway } from '../src/gateway.js';
+import { createLocalJWKSet } from 'jose';
 
 const run = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -955,6 +958,121 @@ describe('main: Twake Drive and Twake Chat', () => {
     deps.prompter = scriptedPrompter([true, ['cursor'], ['mail'], false, true]);
     expect(await main(['setup'], captureIo(), deps)).toBe(0);
     expect(JSON.parse((await readText(cursor))!).mcpServers['twake-mail']).toEqual({ command: 'my-mail' });
+  });
+});
+
+describe('main: gateway', () => {
+  it('allows a client for some services, prints their addresses, then removes it', async () => {
+    const deps = await testDeps();
+    const allow = captureIo();
+    expect(await main(['gateway', 'allow', 'cedar', '--services', 'mail,dav'], allow, deps)).toBe(0);
+    expect(allow.out).toBe('cedar may use mail, dav through the gateway:\n  http://127.0.0.1:8790/mail\n  http://127.0.0.1:8790/dav\n');
+    expect(allow.err).toContain('twake-ai-gateway');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
+    // every service but Twake Chat when none is named
+    expect(await main(['gateway', 'allow', 'other', '--port', '9000'], captureIo(), deps)).toBe(0);
+    expect((await loadGatewayClients(deps.paths)).other).toEqual({ services: ['mail', 'dav', 'drive', 'space', 'project'] });
+    const remove = captureIo();
+    expect(await main(['gateway', 'remove', 'cedar'], remove, deps)).toBe(0);
+    expect(remove.out).toBe('cedar can no longer use the gateway.\n');
+    expect(Object.keys(await loadGatewayClients(deps.paths))).toEqual(['other']);
+    const again = captureIo();
+    expect(await main(['gateway', 'remove', 'cedar'], again, deps)).toBe(0);
+    expect(again.out).toBe('cedar was not allowed.\n');
+  });
+
+  it('loses its clients with uninstall, even without a configuration to read', async () => {
+    const deps = await testDeps();
+    await allowGatewayClient(deps.paths, 'cedar', ['mail']);
+    await (await recordGatewayState(deps.paths, 8790, new Date())).written();
+    expect(await main(['uninstall', '--yes'], captureIo(), deps)).toBe(0);
+    expect(await stat(gatewayFile(deps.paths)).then(() => true, () => false)).toBe(false);
+    expect(await stat(gatewayStateFile(deps.paths)).then(() => true, () => false)).toBe(false);
+  });
+
+  it('shows in status whether the gateway answers, then its clients and their last call', { timeout: 30_000 }, async () => {
+    const deps = await testDeps();
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    await allowGatewayClient(deps.paths, 'cedar', ['mail', 'dav']);
+    await allowGatewayClient(deps.paths, 'other', ['mail']);
+    const running = await startGateway({
+      port: 0,
+      account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
+      keys: createLocalJWKSet({ keys: [] }),
+      clients: async () => ({}),
+      command: async () => {
+        throw new Error('no server in this test');
+      },
+      version: '0',
+    });
+    const state = await recordGatewayState(deps.paths, running.port, new Date('2026-12-11T08:00:00Z'));
+    state.called('cedar', 'mail', new Date('2026-12-11T09:14:03Z'));
+    await state.written();
+    const up = captureIo();
+    expect(await main(['status', '--no-start'], up, deps)).toBe(0);
+    expect(up.out).toContain(`✓ Gateway: answering at ${running.url}, since 2026-12-11T08:00:00.000Z\n  cedar: mail, dav; last call 2026-12-11T09:14:03.000Z (mail)\n  other: mail; no call yet\n`);
+    await running.close();
+    const down = captureIo();
+    // a gateway started by hand may be stopped: said, without failing status
+    expect(await main(['status', '--no-start'], down, deps)).toBe(0);
+    expect(down.out).toContain(`! Gateway: not answering at ${running.url} (mcp-twake-ai gateway serve starts it)\n`);
+  });
+
+  it('shows in status a gateway that answers without a client, and nothing of it once stopped', { timeout: 30_000 }, async () => {
+    const deps = await testDeps();
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    const running = await startGateway({
+      port: 0,
+      account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
+      keys: createLocalJWKSet({ keys: [] }),
+      clients: async () => ({}),
+      command: async () => {
+        throw new Error('no server in this test');
+      },
+      version: '0',
+    });
+    await (await recordGatewayState(deps.paths, running.port, new Date('2026-12-11T08:00:00Z'))).written();
+    const up = captureIo();
+    expect(await main(['status', '--no-start'], up, deps)).toBe(0);
+    expect(up.out).toContain(`✓ Gateway: answering at ${running.url}, since 2026-12-11T08:00:00.000Z\n  no client allowed: \`mcp-twake-ai gateway allow <client_id>\` lets one in\n`);
+    await running.close();
+    const down = captureIo();
+    // stopped and without a client, the gateway serves no one: status says nothing of it
+    expect(await main(['status', '--no-start'], down, deps)).toBe(0);
+    expect(down.out).not.toContain('Gateway:');
+  });
+
+  it('does not say in status that no client is allowed when it cannot read the list', { timeout: 30_000 }, async () => {
+    const deps = await testDeps();
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    const running = await startGateway({
+      port: 0,
+      account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
+      keys: createLocalJWKSet({ keys: [] }),
+      clients: async () => ({}),
+      command: async () => {
+        throw new Error('no server in this test');
+      },
+      version: '0',
+    });
+    await (await recordGatewayState(deps.paths, running.port, new Date('2026-12-11T08:00:00Z'))).written();
+    await writePrivateFile(gatewayFile(deps.paths), '{ not json');
+    const io = captureIo();
+    await main(['status', '--no-start'], io, deps);
+    expect(io.out).toContain('✗ Gateway: ');
+    expect(io.out).not.toContain('no client allowed');
+    await running.close();
+  });
+
+  it('refuses what it cannot do with the usage, and keeps the list as it was', async () => {
+    const deps = await testDeps();
+    for (const argv of [['gateway'], ['gateway', 'open'], ['gateway', 'allow'], ['gateway', 'allow', 'a', 'b'], ['gateway', 'allow', 'cedar', '--services', 'chat'], ['gateway', 'allow', 'cedar', '--services', ''], ['gateway', 'allow', 'ce dar'], ['gateway', 'allow', 'cedar', '--port', '70000'], ['gateway', 'serve', 'now']]) {
+      const io = captureIo();
+      expect(await main(argv, io, deps), argv.join(' ')).toBe(2);
+      // a wrong value is named, as allow-unattended names a wrong name; the rest shows the usage
+      expect(io.err).toMatch(/usage:|is not a client id/);
+    }
+    expect(await loadGatewayClients(deps.paths)).toEqual({});
   });
 });
 

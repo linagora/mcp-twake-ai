@@ -10,6 +10,8 @@ export const OidcMetadataSchema = z.object({
   userinfo_endpoint: z.string(),
   revocation_endpoint: z.string().optional(),
   device_authorization_endpoint: z.string().optional(),
+  /** the keys that sign its tokens: the gateway checks access tokens with them */
+  jwks_uri: z.string().optional(),
 });
 export type OidcMetadata = z.infer<typeof OidcMetadataSchema>;
 

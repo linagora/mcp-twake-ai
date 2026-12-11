@@ -232,11 +232,24 @@ npx mcp-twake-ai call dav get_events_in_range --arg when="next week" --arg calen
 
 Typed by you in a terminal, a write is approved without a question (`--i` asks first). Started by an agent, it is refused: agents write through their MCP tools, which ask you. Without a terminal (cron), it needs `--yes --as <name>` for a name you allowed once, in a terminal, with `mcp-twake-ai allow-unattended <name>` (kept in `~/.config/twake-ai/cli.json`, shared with the servers; `status` lists the names, `logout` forgets them). Twake Chat needs a device for the command line: `mcp-twake-ai login --chat --agent cli`, once. Exit codes: 0 done, 1 the tool failed, 2 wrong command, 3 a write was not approved, 4 not signed in or the server could not be reached.
 
+### MCP clients that speak only HTTP: `gateway`
+
+Some MCP clients cannot start a process and reach their servers over HTTP only. `mcp-twake-ai gateway serve` offers them the Twake.ai services on `127.0.0.1`, one address per service, read-only: only the tools a server marks as reading (`readOnlyHint`) are listed and run. Twake Chat is not offered yet.
+
+```sh
+mcp-twake-ai gateway allow cedar --services mail,dav,project
+mcp-twake-ai gateway serve        # http://127.0.0.1:8790/mail, /dav, /project
+```
+
+The client signs in to your identity provider itself, with OAuth and PKCE (the gateway's `401` names the provider, RFC 9728), and sends an access token: a JWT signed by the provider, for the audience `twake-ai-gateway`, with your email, issued to a client you allowed with `gateway allow <client_id>`. At the identity provider, that client is public, requires PKCE, and gets JWT access tokens with `twake-ai-gateway` among their audiences and the user's claims in them (LemonLDAP::NG: `oidcRPMetaDataOptionsPublic`, `oidcRPMetaDataOptionsRequirePKCE`, `oidcRPMetaDataOptionsAccessTokenJWT`, `oidcRPMetaDataOptionsAdditionalAudiences`, `oidcRPMetaDataOptionsAccessTokenClaims`). The provider must also answer `/.well-known/oauth-authorization-server` with its metadata or a `404`: MCP clients built on the TypeScript SDK read that address first, and stop at the HTML page the LemonLDAP::NG portal returns there with a `200`. The gateway passes no token on: behind it, each server runs as `run` starts it, with your sign-in. `gateway remove <client_id>` stops a client at its next request; `logout` and `uninstall` stop them all. Once your session has expired, each call says to run `mcp-twake-ai login`. `status` shows whether the gateway answers and each client's last call; the journal has one line per call, without its arguments or result.
+
 ## Files
 
 | What                                       | Where (Linux, macOS)                                                                      |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | Configuration (no secret)                  | `~/.config/twake-ai/config.json`                                                          |
+| Clients allowed through the gateway        | `~/.config/twake-ai/gateway.json`                                                         |
+| Gateway state (port, last calls)           | `~/.local/state/twake-ai/gateway-state.json`                                              |
 | Refresh token                              | the OS keychain, service `twake-ai`; otherwise `~/.config/twake-ai/secrets.json` (`0600`) |
 | Cached access tokens                       | `~/.cache/twake-ai/tokens/` (`0600`)                                                      |
 | Journal (steps and errors, secrets masked) | `~/.local/state/twake-ai/twake-ai.log`                                                    |

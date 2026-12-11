@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { saveConfig, loadConfig, type TwakeAiConfig } from '../src/config.js';
+import { allowGatewayClient, loadGatewayClients } from '../src/gateway-clients.js';
 import { COZY_KEYS, matrixGrant, matrixKey, OIDC_GRANT, OIDC_REFRESH_KEY } from '../src/grants.js';
 import { withLock } from '../src/lock.js';
 import { refreshMatrix } from '../src/matrix.js';
@@ -76,6 +77,15 @@ describe('logout', () => {
     expect(after).toMatchObject({ email: 'alice@example.com', agents: config.agents });
     expect(after?.drive).toBeUndefined();
     expect(after?.chat).toBeUndefined();
+  });
+
+  it('lets no client through the gateway any more, before anything else', async () => {
+    const { paths, vault, config } = await signedIn();
+    await allowGatewayClient(paths, 'cedar', ['mail']);
+    const result = await logout({ paths, config, vault, http: {} });
+    expect(result.done[0]).toBe('Clients of the gateway removed');
+    expect(result.failed).toEqual([]);
+    expect(await loadGatewayClients(paths)).toEqual({});
   });
 
   it('goes on when a step fails, and says which one', async () => {
