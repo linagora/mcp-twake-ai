@@ -3,7 +3,7 @@
  * tools that read), and what it refuses (tokens not for it, clients not allowed, other hosts and origins).
  */
 import { existsSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -16,11 +16,17 @@ import { saveConfig } from '../src/config.js';
 import { TwakeAiError } from '../src/errors.js';
 import { checkToken, issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
 import { gatewayCommand } from '../src/gateway-cli.js';
+import { matrixKey } from '../src/grants.js';
 import { allowGatewayClient, GATEWAY_AUDIENCE, gatewayAnswers, recordGatewayState, stopGateway, type GatewayClients } from '../src/gateway-clients.js';
+import { enterSharedChat, sharedChatFiles, stopSharedChat } from '../src/shared-chat.js';
+import type { AppPaths } from '../src/paths.js';
 import { openVault } from '../src/vault.js';
+import { FAKE_HTTP_MCP } from './helpers/fake-http-mcp.js';
+import { installFakeMcp } from './helpers/fake-mcp.js';
 import { startFakeIdp } from './helpers/fake-idp.js';
+import { sharedDeps } from './helpers/shared-chat-deps.js';
 import { sampleConfig, sampleContext } from './helpers/sample-config.js';
-import { tempDir, tempPaths } from './helpers/tmp.js';
+import { shortTempPaths, tempDir, tempPaths } from './helpers/tmp.js';
 
 const sdk = (module: string) => pathToFileURL(join(fileURLToPath(new URL('../node_modules/@modelcontextprotocol/sdk/dist/esm/', import.meta.url)), module)).href;
 const FAKE_SERVER = `import { writeFileSync } from 'node:fs';
@@ -55,13 +61,13 @@ async function gateway(clients: GatewayClients = { cedar: { services: ['mail'] }
   const wrote = join(dir, 'wrote');
   const { jwks, privateKey } = await keys();
   const lines: string[] = [];
-  const command: GatewayOptions['command'] = async () => ({ command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, PATH: process.env.PATH ?? '' } });
+  const reach: GatewayOptions['reach'] = async () => ({ command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, PATH: process.env.PATH ?? '' } });
   const started = await startGateway({
     port: 0,
     account: async () => ({ issuer: ISSUER, email: EMAIL }),
     keys: jwks,
     clients: async () => clients,
-    command,
+    reach,
     version: '0',
     journal: (line) => void lines.push(line),
     ...more,
@@ -84,7 +90,7 @@ async function gateway(clients: GatewayClients = { cedar: { services: ['mail'] }
     })
       .setProtectedHeader({ alg: 'RS256', kid: 'k1', typ })
       .sign(key);
-  return { ...started, sign, lines, wrote, command };
+  return { ...started, sign, lines, wrote, reach };
 }
 
 async function connect(url: string, token: string) {
@@ -212,16 +218,16 @@ describe('the gateway', () => {
   });
 
   it('tries again to start a server that could not start, at the next request', { timeout: 30_000 }, async () => {
-    const upstream: { command?: GatewayOptions['command'] } = {};
+    const upstream: { reach?: GatewayOptions['reach'] } = {};
     let failures = 1;
     const g = await gateway(undefined, {
-      command: async (service) => {
+      reach: async (service) => {
         if (failures-- > 0) throw new Error('Twake Mail is not installed');
-        if (!upstream.command) throw new Error('no server yet');
-        return upstream.command(service);
+        if (!upstream.reach) throw new Error('no server yet');
+        return upstream.reach(service);
       },
     });
-    upstream.command = g.command;
+    upstream.reach = g.reach;
     const client = await connect(`${g.url}/mail`, await g.sign());
     await expect(client.listTools()).rejects.toThrow(/not installed/);
     // not 10 minutes later, once the server has been left idle: now
@@ -283,6 +289,104 @@ describe('the gateway', () => {
   });
 });
 
+describe('the gateway: Twake Chat', () => {
+  /**
+   * A gateway whose Chat is the fake shared server of the agent `gateway`, as mcp-twake-chat's shared mode runs it: on
+   * loopback TCP, or on its Unix socket (`socket`) as mcp-twake-chat 0.8.0 does on Linux and macOS.
+   */
+  async function withChat(options: { socket?: boolean; idleMs?: number; env?: Record<string, string> } = {}) {
+    const { paths } = options.socket ? await shortTempPaths() : await tempPaths();
+    await installFakeMcp(paths, 'chat', FAKE_HTTP_MCP, undefined, { twake: { commandLine: 1, sharedHttp: options.socket ? 2 : 1 } });
+    const deps = sharedDeps(paths, { agent: 'gateway', socket: options.socket, extra: options.env });
+    const g = await gateway({ cedar: { services: ['chat'] } }, { reach: () => enterSharedChat('gateway', deps), idleMs: options.idleMs });
+    closing.push(async () => void (await stopSharedChat('gateway', { paths }).catch(() => 'none')));
+    return { ...g, paths };
+  }
+
+  it('serves the tools of the shared Chat server that read, and refuses the others even by name', { timeout: 30_000 }, async () => {
+    const g = await withChat();
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['whoami', 'headers', 'sessions']);
+    const who = await client.callTool({ name: 'whoami', arguments: {} });
+    expect(JSON.parse((who.content as { text: string }[])[0].text).env.MATRIX_STORE_DIR).toContain(join('chat', 'gateway'));
+    await expect(client.callTool({ name: 'forget', arguments: {} })).rejects.toThrow(/only offers the tools that read/);
+    expect(g.lines.some((line) => line.startsWith('gateway cedar chat whoami → ok'))).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('reaches the shared Chat server on its Unix socket', { timeout: 30_000 }, async () => {
+    const g = await withChat({ socket: true });
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    const who = await client.callTool({ name: 'whoami', arguments: {} });
+    expect(JSON.parse((who.content as { text: string }[])[0].text).env.MCP_HTTP_SOCKET).toBe(sharedChatFiles(g.paths, 'gateway').socket);
+  });
+
+  it('joins Chat at the first request that needs it, and lets it go once idle, so the shared server can stop', { timeout: 30_000 }, async () => {
+    // the shared server stops once no session has been open for a while, as mcp-twake-chat does after 10 min; the fake
+    // counts from its start, so that while must outlast the gateway's first connection, even on a busy machine
+    const g = await withChat({ idleMs: 300, env: { MCP_HTTP_EXIT_WHEN_IDLE_MS: '3000' } });
+    const state = sharedChatFiles(g.paths, 'gateway').state;
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    expect(existsSync(state)).toBe(false);
+    await client.listTools();
+    expect(existsSync(state)).toBe(true);
+    await expect.poll(() => existsSync(state), { timeout: 10_000, interval: 100 }).toBe(false);
+  });
+
+  it('lets go only once no call has run for a while, never under a call that outlasts that while', { timeout: 30_000 }, async () => {
+    // the server takes longer to start than the gateway waits once idle, and the call longer still
+    const g = await withChat({ idleMs: 200, env: { FAKE_SYNC_MS: '500', FAKE_WHOAMI_MS: '1000', MCP_HTTP_EXIT_WHEN_IDLE_MS: '3000' } });
+    const state = sharedChatFiles(g.paths, 'gateway').state;
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    const who = await client.callTool({ name: 'whoami', arguments: {} });
+    expect(who.isError).toBeFalsy();
+    // then, idle, it lets its session go: the server can stop
+    await expect.poll(() => existsSync(state), { timeout: 10_000, interval: 100 }).toBe(false);
+  });
+
+  it('lets go, once idle, of a session it opened while it was still closing the one before', { timeout: 30_000 }, async () => {
+    // the server takes 1 s to close a session, and each call lasts longer than that
+    const g = await withChat({ idleMs: 200, env: { FAKE_WHOAMI_MS: '1500', FAKE_DELETE_MS: '1000', MCP_HTTP_EXIT_WHEN_IDLE_MS: '3000' } });
+    const state = sharedChatFiles(g.paths, 'gateway').state;
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    expect((await client.callTool({ name: 'whoami', arguments: {} })).isError).toBeFalsy();
+    // 200 ms later the gateway, idle, closes its session; the next call comes while the server still closes it
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect((await client.callTool({ name: 'whoami', arguments: {} })).isError).toBeFalsy();
+    await expect.poll(() => existsSync(state), { timeout: 10_000, interval: 100 }).toBe(false);
+  });
+
+  it('starts the shared server again when it has gone, and answers the call that found it gone', { timeout: 30_000 }, async () => {
+    const g = await withChat();
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    const pid = async () => JSON.parse(((await client.callTool({ name: 'whoami', arguments: {} })).content as { text: string }[])[0].text).pid as number;
+    const first = await pid();
+    // as `logout` and `login --chat --agent gateway` stop it
+    expect(await stopSharedChat('gateway', { paths: g.paths })).toBe('stopped');
+    expect(await pid()).not.toBe(first);
+  });
+
+  it('sends the token only to a shared server that proves it holds it, never to what took its port', { timeout: 30_000 }, async () => {
+    const g = await withChat();
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    await client.callTool({ name: 'whoami', arguments: {} });
+    const { url } = JSON.parse(await readFile(sharedChatFiles(g.paths, 'gateway').state, 'utf8')) as { url: string };
+    expect(await stopSharedChat('gateway', { paths: g.paths })).toBe('stopped');
+    // another account of this computer listens on the port the shared server left
+    const seen: string[] = [];
+    const stranger = createServer((req, res) => {
+      if (req.headers.authorization) seen.push(req.headers.authorization);
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => stranger.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+    closing.push(async () => {
+      stranger.closeAllConnections();
+      await new Promise<void>((resolve) => stranger.close(() => resolve()));
+    });
+    await client.callTool({ name: 'whoami', arguments: {} });
+    expect(seen).toEqual([]);
+  });
+});
+
 /** A port free right now: `gateway serve` takes no port 0. */
 async function freePort(): Promise<number> {
   const server = createServer();
@@ -292,7 +396,80 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/** `gateway serve` on a free port, with this environment, until the test ends. */
+async function serve(paths: AppPaths, env: NodeJS.ProcessEnv = {}) {
+  const port = await freePort();
+  let stop = () => {};
+  let listening = () => {};
+  const ready = new Promise<void>((resolve) => (listening = resolve));
+  const served = gatewayCommand(['serve', '--port', String(port)], {
+    paths,
+    env,
+    nodePath: process.execPath,
+    version: '0',
+    context: (current) => ({ ...sampleContext(paths), config: current }),
+    broker: async (current) => ({ paths, config: current, vault: await openVault(current.vault, paths), http: {}, now: () => Math.floor(Date.now() / 1000) }),
+    stdout: () => {},
+    stderr: (text) => {
+      if (text.startsWith('mcp-twake-ai gateway:')) listening();
+    },
+    stopped: () => new Promise<void>((resolve) => (stop = resolve)),
+  });
+  closing.push(async () => {
+    stop();
+    await served.catch(() => {});
+    await stopSharedChat('gateway', { paths }).catch(() => 'none');
+  });
+  await Promise.race([ready, served.then(() => Promise.reject(new Error('gateway serve ended before it listened')))]);
+  return { url: `http://127.0.0.1:${port}`, stop: () => stop(), served };
+}
+
+/**
+ * Signed in to the fake identity provider, with cedar allowed to use Chat and the fake Chat server installed (`chat`:
+ * its script and package fields, the shared mode by default). The gateway's Chat device is in the config (`device`),
+ * with its token kept (`token`), unless a test says otherwise.
+ */
+async function chatAccount(options: { device?: boolean; token?: boolean; chat?: { script: string; pkg: Record<string, unknown> } } = {}) {
+  const idp = await startFakeIdp();
+  closing.push(() => idp.close());
+  const { paths } = await tempPaths();
+  const config = { ...sampleConfig, chat: {}, environment: { ...sampleConfig.environment, oidc: { ...sampleConfig.environment.oidc, issuer: idp.url } } };
+  await saveConfig(paths, options.device === false ? config : { ...config, chat: { gateway: { userId: '@jdoe:example.com', deviceId: 'GATEWAYDEVICE' } } });
+  if (options.token !== false) await (await openVault(config.vault, paths)).set(matrixKey('gateway', 'access_token'), 'syt-gateway');
+  const chat = options.chat ?? { script: FAKE_HTTP_MCP, pkg: { twake: { commandLine: 1, sharedHttp: 1 } } };
+  await installFakeMcp(paths, 'chat', chat.script, undefined, chat.pkg);
+  await allowGatewayClient(paths, 'cedar', ['chat']);
+  const token = () => idp.signAccessToken({ aud: ['cedar', GATEWAY_AUDIENCE], client_id: 'cedar', email: sampleConfig.email });
+  return { paths, config, token };
+}
+
 describe('gateway serve', () => {
+  it('says to sign the gateway in to Twake Chat again, and starts no Chat server, when its Chat session gives no token', { timeout: 60_000 }, async () => {
+    // its device in the config, but no token kept for it (signed out elsewhere, its keychain entry lost)
+    const { paths, token } = await chatAccount({ token: false });
+    const g = await serve(paths);
+    const client = await connect(`${g.url}/chat`, await token());
+    await expect(client.listTools()).rejects.toThrow('run `mcp-twake-ai login --chat --agent gateway`');
+    expect(existsSync(sharedChatFiles(paths, 'gateway').state)).toBe(false);
+  });
+
+  it("gives the gateway's Chat server no Chat setting from the gateway's own environment, as run chat does", { timeout: 60_000 }, async () => {
+    const { paths, token } = await chatAccount();
+    const g = await serve(paths, { MATRIX_FROM_THE_GATEWAY: 'yes' });
+    const client = await connect(`${g.url}/chat`, await token());
+    const who = await client.callTool({ name: 'whoami', arguments: {} });
+    expect(JSON.parse((who.content as { text: string }[])[0].text).env).not.toHaveProperty('MATRIX_FROM_THE_GATEWAY');
+  });
+
+  it('runs Twake Chat as a child of the gateway, as run chat does, when mcp-twake-chat has no shared mode', { timeout: 60_000 }, async () => {
+    const { paths, token } = await chatAccount({ chat: { script: FAKE_SERVER, pkg: { twake: { commandLine: 1 } } } });
+    const g = await serve(paths);
+    const client = await connect(`${g.url}/chat`, await token());
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['read_me']);
+    expect((await client.callTool({ name: 'read_me', arguments: {} })).content).toEqual([{ type: 'text', text: '{"read":true}' }]);
+    expect(existsSync(sharedChatFiles(paths, 'gateway').state)).toBe(false);
+  });
+
   it('serves the account mcp-twake-ai is signed in with now, not the one it started with', { timeout: 30_000 }, async () => {
     const idp = await startFakeIdp();
     closing.push(() => idp.close());
@@ -361,6 +538,19 @@ describe('gateway serve', () => {
     expect(outcome).toContain('gateway-state.json');
     // nor does it keep its port
     await expect(fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource/mail`)).rejects.toThrow();
+  });
+
+  it('serves Twake Chat as the agent gateway, and says how to connect it until it is', { timeout: 60_000 }, async () => {
+    const { paths, config, token } = await chatAccount({ device: false, token: false });
+    const g = await serve(paths);
+    const client = await connect(`${g.url}/chat`, await token());
+    await expect(client.listTools()).rejects.toThrow('run `mcp-twake-ai login --chat --agent gateway`');
+    // as `login --chat --agent gateway` leaves it, while the gateway runs: its own device, its token in the keychain
+    await (await openVault(config.vault, paths)).set(matrixKey('gateway', 'access_token'), 'syt-gateway');
+    await saveConfig(paths, { ...config, chat: { gateway: { userId: '@jdoe:example.com', deviceId: 'GATEWAYDEVICE' } } });
+    const who = await client.callTool({ name: 'whoami', arguments: {} });
+    expect(who.isError).toBeFalsy();
+    expect(JSON.parse((who.content as { text: string }[])[0].text).env.MATRIX_STORE_DIR).toBe(join(paths.dataDir, 'chat', 'gateway', 'GATEWAYDEVICE'));
   });
 });
 

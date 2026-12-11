@@ -969,9 +969,11 @@ describe('main: gateway', () => {
     expect(allow.out).toBe('cedar may use mail, dav through the gateway:\n  http://127.0.0.1:8790/mail\n  http://127.0.0.1:8790/dav\n');
     expect(allow.err).toContain('twake-ai-gateway');
     expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
-    // every service but Twake Chat when none is named
-    expect(await main(['gateway', 'allow', 'other', '--port', '9000'], captureIo(), deps)).toBe(0);
-    expect((await loadGatewayClients(deps.paths)).other).toEqual({ services: ['mail', 'dav', 'drive', 'space', 'project'] });
+    // every service when none is named, Twake Chat included
+    const every = captureIo();
+    expect(await main(['gateway', 'allow', 'other', '--port', '9000'], every, deps)).toBe(0);
+    expect((await loadGatewayClients(deps.paths)).other).toEqual({ services: ['mail', 'dav', 'drive', 'chat', 'space', 'project'] });
+    expect(every.out).toContain('  http://127.0.0.1:9000/chat\n');
     const remove = captureIo();
     expect(await main(['gateway', 'remove', 'cedar'], remove, deps)).toBe(0);
     expect(remove.out).toBe('cedar can no longer use the gateway.\n');
@@ -1006,7 +1008,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1118,7 +1120,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1142,7 +1144,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1186,7 +1188,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1213,7 +1215,7 @@ describe('main: gateway', () => {
       ['gateway', 'open'],
       ['gateway', 'allow'],
       ['gateway', 'allow', 'a', 'b'],
-      ['gateway', 'allow', 'cedar', '--services', 'chat'],
+      ['gateway', 'allow', 'cedar', '--services', 'mail,calendar'],
       ['gateway', 'allow', 'cedar', '--services', ''],
       ['gateway', 'allow', 'ce dar'],
       ['gateway', 'allow', 'cedar', '--port', '70000'],

@@ -100,7 +100,7 @@ describe('logout', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: () => loadGatewayClients(paths),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',

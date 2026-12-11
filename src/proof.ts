@@ -15,7 +15,7 @@ const PROOF_MS = 2000;
 /** What answered on the server's port could not prove it holds the token: nothing was sent to it. */
 export class NotOurServer extends Error {
   constructor(url: string) {
-    super(`what listens on ${url} is not the shared Chat server any more`);
+    super(`what listens on ${url} is not the shared Chat server any more: nothing was sent to it. Try again: the server is found or started again.`);
     this.name = 'NotOurServer';
   }
 }

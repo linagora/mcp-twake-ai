@@ -6,7 +6,8 @@ const sdk = (module: string) => pathToFileURL(join(fileURLToPath(new URL('../../
 
 /**
  * A streamable-HTTP MCP server standing in for mcp-twake-chat's HTTP mode: it reads MCP_HTTP_HOST, MCP_HTTP_PORT and
- * MCP_HTTP_TOKEN_FILE, keeps one MCP session per client over one process, answers `whoami` with its pid and environment,
+ * MCP_HTTP_TOKEN_FILE, keeps one MCP session per client over one process, answers `whoami` with its pid and environment
+ * (after FAKE_WHOAMI_MS, a read that takes a while), closes a session after FAKE_DELETE_MS (a server slow to close it),
  * and asks the client (elicitation/create) before answering `ask`; `headers` tells the protocol version a call came
  * with, `sessions` how many sessions are open, and `pause` stops listening for a moment. `forget` closes the session of its caller, as the server's 6-hour idle sweep does, and `wait` writes what became
  * of it (cancelled or not) next to the token file. A request with no session is served statelessly, as the real server
@@ -94,15 +95,20 @@ const text = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value)
 
 function newServer() {
   const mcp = new McpServer({ name: 'fake-chat', version: '1' });
-  mcp.registerTool('whoami', { description: 'who serves these tools' }, async () => text({ pid: process.pid, started, env: environment() }));
+  // the tools that only read say so, as mcp-twake-chat's do: the gateway serves those alone
+  // FAKE_WHOAMI_MS: a read that takes a while
+  mcp.registerTool('whoami', { description: 'who serves these tools', annotations: { readOnlyHint: true } }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_WHOAMI_MS ?? 0)));
+    return text({ pid: process.pid, started, env: environment() });
+  });
   mcp.registerTool('ask', { description: 'ask the client before answering' }, async () => {
     const answer = await mcp.server.elicitInput({ message: 'Do it?', requestedSchema: { type: 'object', properties: {} } });
     return text({ action: answer.action, pid: process.pid });
   });
-  mcp.registerTool('headers', { description: 'the MCP headers of the request that called it' }, async (extra) =>
+  mcp.registerTool('headers', { description: 'the MCP headers of the request that called it', annotations: { readOnlyHint: true } }, async (extra) =>
     text({ protocol: extra.requestInfo?.headers['mcp-protocol-version'] ?? null }),
   );
-  mcp.registerTool('sessions', { description: 'how many sessions are open' }, async () => text({ sessions: sessions.size }));
+  mcp.registerTool('sessions', { description: 'how many sessions are open', annotations: { readOnlyHint: true } }, async () => text({ sessions: sessions.size }));
   mcp.registerTool('pause', { description: 'stop listening for a moment, then listen again on the same port' }, async () => {
     setTimeout(() => {
       const port = socket ? 0 : http.address().port;
@@ -153,7 +159,11 @@ const http = createServer(async (req, res) => {
       .writeHead(404, { 'content-type': 'application/json' })
       .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found: initialize again' }, id: null }));
   if (session) {
-    if (req.method === 'DELETE') sessions.delete(String(sid));
+    if (req.method === 'DELETE') {
+      // FAKE_DELETE_MS: a session slow to close (a busy server)
+      await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_DELETE_MS ?? 0)));
+      sessions.delete(String(sid));
+    }
     return void (await session.transport.handleRequest(req, res, body));
   }
   // as the real server: a request with no session (the ping that tells our server from a stranger) is served statelessly
