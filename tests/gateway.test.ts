@@ -14,7 +14,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from
 import { afterEach, describe, expect, it } from 'vitest';
 import { saveConfig } from '../src/config.js';
 import { TwakeAiError } from '../src/errors.js';
-import { issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
+import { checkToken, issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
 import { gatewayCommand } from '../src/gateway-cli.js';
 import { allowGatewayClient, GATEWAY_AUDIENCE, type GatewayClients } from '../src/gateway-clients.js';
 import { openVault } from '../src/vault.js';
@@ -245,13 +245,15 @@ describe('the gateway', () => {
   it("reads the identity provider's keys only from a discovery that speaks for it, over HTTPS", async () => {
     const idp = await startFakeIdp();
     closing.push(() => idp.close());
-    idp.metadataOverrides = { jwks_uri: `${idp.url}/jwks` };
-    expect(typeof (await issuerKeys(idp.url))).toBe('function');
+    const token = await idp.signAccessToken({ aud: GATEWAY_AUDIENCE, client_id: 'cedar', email: EMAIL });
+    expect(await checkToken(token, { issuer: idp.url, email: EMAIL }, issuerKeys(idp.url))).toEqual({ clientId: 'cedar' });
+    // read at the first token: the first key asked for reads the discovery
+    const firstKey = (issuer: string) => issuerKeys(issuer)({ alg: 'RS256', kid: 'idp-1' }, { payload: '', signature: '' });
     // keys named by a document that speaks for another issuer would sign tokens the gateway takes for this one's
-    idp.metadataOverrides = { issuer: 'https://other.example.com', jwks_uri: `${idp.url}/jwks` };
-    await expect(issuerKeys(idp.url)).rejects.toMatchObject({ code: 'bad_response' });
+    idp.metadataOverrides = { issuer: 'https://other.example.com' };
+    await expect(firstKey(idp.url)).rejects.toMatchObject({ code: 'bad_response' });
     // nor is the discovery read in plain http, but towards this computer
-    await expect(issuerKeys('http://sso.invalid')).rejects.toMatchObject({ code: 'insecure_endpoint' });
+    await expect(firstKey('http://sso.invalid')).rejects.toMatchObject({ code: 'insecure_endpoint' });
   });
 });
 
@@ -304,5 +306,40 @@ describe('gateway serve', () => {
     expect((await raw(url, { authorization: `Bearer ${await tokenOf('alice@example.com')}` })).status).toBe(200);
     stop();
     expect(await served).toBe(0);
+  });
+});
+
+describe('issuerKeys', () => {
+  it('reads the keys at the first token, and again after a failure: the gateway starts before the network', { timeout: 30_000 }, async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwk: JWK = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
+    let up = false;
+    let asked = 0;
+    const idp = createServer((req, res) => {
+      const url = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+      if (req.url === '/.well-known/openid-configuration') {
+        asked++;
+        if (!up) return void res.writeHead(503).end();
+        // the discovery as sign-in reads it: its endpoints too
+        const endpoints = { authorization_endpoint: `${url}/authorize`, token_endpoint: `${url}/token`, userinfo_endpoint: `${url}/userinfo` };
+        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ issuer: url, ...endpoints, jwks_uri: `${url}/jwks` }));
+      }
+      if (req.url === '/jwks') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ keys: [jwk] }));
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => idp.listen(0, '127.0.0.1', resolve));
+    closing.push(() => new Promise((resolve) => idp.close(() => resolve())));
+    const issuer = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+    const keys = issuerKeys(issuer);
+    expect(asked).toBe(0);
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({ iss: issuer, aud: GATEWAY_AUDIENCE, iat: now, exp: now + 300, client_id: 'cedar', email: EMAIL })
+      .setProtectedHeader({ alg: 'RS256', kid: 'k1', typ: 'at+jwt' })
+      .sign(privateKey);
+    expect(await checkToken(token, { issuer, email: EMAIL }, keys)).toHaveProperty('refused');
+    up = true;
+    expect(await checkToken(token, { issuer, email: EMAIL }, keys)).toEqual({ clientId: 'cedar' });
+    expect(await checkToken(token, { issuer, email: EMAIL }, keys)).toEqual({ clientId: 'cedar' });
+    expect(asked).toBe(2);
   });
 });

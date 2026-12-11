@@ -114,7 +114,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       const gateway = await startGateway({
         port: port(values.port),
         account,
-        keys: await issuerKeys(config.environment.oidc.issuer),
+        keys: issuerKeys(config.environment.oidc.issuer),
         clients: () => loadGatewayClients(d.paths),
         // each server as `run` starts it, for the agent `gateway`; what this process's environment sets wins, as in `run`
         command: async (service) => ({ command: d.nodePath, args: [await entryPoint(d.paths, service)], env: { ...serviceEnv(service, 'gateway', d.context(config)), ...own } }),

@@ -44,12 +44,23 @@ export interface GatewayAccount {
 
 /**
  * The keys of the account's identity provider, from its OpenID configuration: read as at sign-in, over HTTPS and only
- * from a document that speaks for this issuer.
+ * from a document that speaks for this issuer, at the first token and again after a failure: at login, the gateway may
+ * start before the network.
  */
-export async function issuerKeys(issuer: string): Promise<JWTVerifyGetKey> {
-  const { jwks_uri } = await fetchOidcMetadata(issuer);
-  if (!jwks_uri) throw new TwakeAiError('bad_response', `${issuer} publishes no keys (jwks_uri): the gateway cannot check its tokens.`);
-  return createRemoteJWKSet(new URL(requireSecureUrl(jwks_uri, 'The identity provider keys')));
+export function issuerKeys(issuer: string): JWTVerifyGetKey {
+  let keys: Promise<JWTVerifyGetKey> | undefined;
+  const load = async () => {
+    const { jwks_uri } = await fetchOidcMetadata(issuer);
+    if (!jwks_uri) throw new TwakeAiError('bad_response', `${issuer} publishes no keys (jwks_uri): the gateway cannot check its tokens.`);
+    return createRemoteJWKSet(new URL(requireSecureUrl(jwks_uri, 'The identity provider keys')));
+  };
+  return async (header, token) => {
+    keys ??= load().catch((error: unknown) => {
+      keys = undefined;
+      throw error;
+    });
+    return (await keys)(header, token);
+  };
 }
 
 export type TokenCheck = { clientId: string } | { refused: string };
