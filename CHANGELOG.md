@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-11
+
 ### Fixed
 
 - Twake Chat failed to start in Claude Code with "Server already initialized". Claude Code first sends `server/discover` (MCP 2026-07-28), and initializes only when the server does not know it. The relay opened a session of its own for that first request, then passed Claude Code's `initialize` on to the same session, which the server refuses. An `initialize` now opens a new session, once the relay has ended its own: the server also learns there what the agent can do, approvals included.
