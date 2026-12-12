@@ -164,20 +164,21 @@ Two things to know: a variable set here applies to the service in every agent th
 - Running it again changes nothing. With fewer `--services`, it removes the entries you left out.
 - It exits with 1 when something you asked for was not done (an agent not installed, an entry left alone).
 
-### Your calendar, or every calendar shared with you
+### Your calendars, or the ones shared with you too
 
-When the assistant does not name a calendar, the questions about your agenda read your main calendar, as Twake Calendar names it: "what's on my calendar today?" leaves out the meetings of the calendars colleagues share with you. To read every calendar your account can see instead, as mcp-twake-dav did before 5.0.0, or one calendar of your choice:
+Twake Calendar reads only your own calendars: mcp-twake-ai sets `DAV_CALENDARS=mine` for every agent, the gateway and `mcp-twake-ai call` included. When the assistant does not name a calendar, the questions about your agenda read your main calendar, as Twake Calendar names it; the assistant can name another of your calendars, but not one a colleague shares with you. Creating or changing an event is not limited. To read the calendars shared with you as well:
 
 ```sh
-mcp-twake-ai setup --agents claude-code --services mail,dav --yes --env 'dav.DAV_DEFAULT_CALENDAR=all'
-mcp-twake-ai status --print-env dav   # DAV_DEFAULT_CALENDAR=all is in the list
+mcp-twake-ai setup --agents claude-code --services mail,dav --yes --env 'dav.DAV_CALENDARS=all'
+mcp-twake-ai status --print-env dav   # DAV_CALENDARS=all is in the list
 ```
 
-- The value is `all`, or a calendar's name as Twake Calendar shows it (`dav.DAV_DEFAULT_CALENDAR=Jane Doe`): ask your assistant to list your calendars to see them.
+- With `dav.DAV_CALENDARS=all`, the assistant can name any calendar or a group of them (`"mine"`, `"writable"`, `"read-only"`).
+- `--env 'dav.DAV_DEFAULT_CALENDAR=all'` gives them back too, as it did in 0.6.0: a question that names no calendar then reads every calendar your account can see, as mcp-twake-dav did before 5.0.0. So does a group of shared calendars as the default (`writable`, `shared-write`, `read-only`); `mine`, or the name of one of your calendars, keeps `DAV_CALENDARS=mine`.
+- `dav.DAV_DEFAULT_CALENDAR` also takes a calendar's name as Twake Calendar shows it (`dav.DAV_DEFAULT_CALENDAR=Jane Doe`): ask your assistant to list your calendars to see them.
 - Give the `--agents` and `--services` you set up (`mcp-twake-ai status` lists the entries): without `--services`, `setup` takes every service of your account, Twake Chat included.
-- Start a new session of your agent: the server reads the variable when it starts.
-- The assistant can still name another calendar, a group of them (`"mine"`, `"writable"`, `"read-only"`), or search them all with `calendar: "all"`.
-- Every agent that runs Twake Calendar gets it, a new sign-in to the same account keeps it, and `--env dav.DAV_DEFAULT_CALENDAR=` forgets it.
+- Start a new session of your agent: the server reads the variables when it starts. A running gateway reads them when it starts again (`mcp-twake-ai gateway stop`, then `mcp-twake-ai gateway start`).
+- Every agent that runs Twake Calendar gets them, a new sign-in to the same account keeps them, and `--env dav.DAV_CALENDARS=` forgets the variable, which brings `mine` back.
 
 ### Check, sign out, uninstall
 

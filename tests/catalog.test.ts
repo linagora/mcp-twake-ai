@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { CATALOG, detectLanguage, entryName, hermesEntryName, parseEnvOption, serviceEnv, shellQuote, tokenCommand, type CatalogContext } from '../src/catalog.js';
 import type { TwakeAiConfig } from '../src/config.js';
+import { GATEWAY_AGENT } from '../src/gateway-clients.js';
 import { appPaths } from '../src/paths.js';
 
 const config: TwakeAiConfig = {
@@ -121,6 +122,7 @@ describe('serviceEnv', () => {
       DAV_URL: 'https://dav.linagora.com/',
       DAV_AUTH_METHOD: 'command',
       DAV_TOKEN_COMMAND: cmd('dav'),
+      DAV_CALENDARS: 'mine',
       DAV_ORGANIZER_EMAIL: 'jdoe@linagora.com',
       ...common,
     });
@@ -145,6 +147,24 @@ describe('serviceEnv', () => {
       TWAKE_PROJECT_OIDC_ISSUER: 'https://sso.linagora.com',
       ...common,
     });
+  });
+
+  it("lets Twake Calendar read only the user's own calendars, whichever agent runs it, the gateway's included, unless the user asks for all", () => {
+    for (const agent of ['claude-code', 'hermes', GATEWAY_AGENT]) expect(serviceEnv('dav', agent, ctx).DAV_CALENDARS, agent).toBe('mine');
+    const allCalendars = { ...ctx, config: { ...config, env: { dav: { DAV_CALENDARS: 'all' } } } };
+    expect(serviceEnv('dav', GATEWAY_AGENT, allCalendars).DAV_CALENDARS).toBe('all');
+  });
+
+  it('keeps the calendars shared with the user readable when the default calendar the user chose takes them in', () => {
+    const withDefault = (calendar: string) => ({ ...ctx, config: { ...config, env: { dav: { DAV_DEFAULT_CALENDAR: calendar } } } });
+    // "all" read every calendar in 0.6.0; with "mine", mcp-twake-dav would not start for a group of shared calendars
+    for (const calendar of ['all', 'writable', 'Shared-Write', 'read-only', 'readonly', ' ALL ']) {
+      expect(serviceEnv('dav', 'claude-code', withDefault(calendar)).DAV_CALENDARS, calendar).toBe('all');
+    }
+    for (const calendar of ['mine', 'Jane Doe']) expect(serviceEnv('dav', 'claude-code', withDefault(calendar)).DAV_CALENDARS, calendar).toBe('mine');
+    // the user's own DAV_CALENDARS still has the last word
+    const both = { ...ctx, config: { ...config, env: { dav: { DAV_DEFAULT_CALENDAR: 'all', DAV_CALENDARS: 'mine' } } } };
+    expect(serviceEnv('dav', 'claude-code', both).DAV_CALENDARS).toBe('mine');
   });
 
   it("gives Chat the agent's device, its own store and the ToM recovery", () => {
@@ -253,6 +273,11 @@ describe('parseEnvOption', () => {
 
   it('keeps the value, equal signs included', () => {
     expect(parseEnvOption(['dav.DAV_SOMETHING=a=b']).set).toEqual({ dav: { DAV_SOMETHING: 'a=b' } });
+  });
+
+  it('lets the user give back every calendar to Twake Calendar, or forget that choice', () => {
+    expect(parseEnvOption(['dav.DAV_CALENDARS=all'])).toEqual({ set: { dav: { DAV_CALENDARS: 'all' } }, unset: {} });
+    expect(parseEnvOption(['dav.DAV_CALENDARS='])).toEqual({ set: {}, unset: { dav: ['DAV_CALENDARS'] } });
   });
 
   it('reads an empty value as a variable to forget', () => {

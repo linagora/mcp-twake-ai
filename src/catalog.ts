@@ -101,6 +101,11 @@ export function serviceEnv(service: ServiceId, agent: string, ctx: CatalogContex
   return { ...builtinServiceEnv(service, agent, ctx), ...extra };
 }
 
+/** Whether a DAV_DEFAULT_CALENDAR takes in the calendars shared with the user: "all", or a group other than "mine" */
+function takesInSharedCalendars(defaultCalendar: string | undefined): boolean {
+  return ['all', 'writable', 'shared-write', 'read-only', 'readonly'].includes(defaultCalendar?.trim().toLowerCase() ?? '');
+}
+
 /** The environment mcp-twake-ai builds itself, before the user's own variables */
 function builtinServiceEnv(service: ServiceId, agent: string, ctx: CatalogContext): Record<string, string> {
   const { config } = ctx;
@@ -131,6 +136,11 @@ function builtinServiceEnv(service: ServiceId, agent: string, ctx: CatalogContex
         ...(prefix ? { DAV_HREF_PREFIX: prefix } : {}),
         DAV_AUTH_METHOD: 'command',
         DAV_TOKEN_COMMAND: tokenCommand('dav', undefined, ctx),
+        // the tools that read see only the user's own calendars, not the ones colleagues share; the tools that write
+        // are unchanged. `--env dav.DAV_CALENDARS=all` gives back every calendar, and so does a default calendar the
+        // user chose among them: "all" read every calendar in 0.6.0, and mcp-twake-dav does not start with "mine"
+        // and a group of shared calendars as the default.
+        DAV_CALENDARS: takesInSharedCalendars(config.env?.dav?.DAV_DEFAULT_CALENDAR) ? 'all' : 'mine',
         // required with an SSO token: the server cannot tell the user's address from it
         DAV_ORGANIZER_EMAIL: config.email.trim().toLowerCase(),
         ...common,
