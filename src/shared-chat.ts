@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmod, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CATALOG, serviceEnv, type CatalogContext } from './catalog.js';
 import type { TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
+import { checkAgentId } from './grants.js';
 import { entryPoint, serverDir } from './installed.js';
 import type { AppPaths } from './paths.js';
 import { endpointFetch, type Endpoint } from './endpoint.js';
@@ -372,7 +373,7 @@ export async function sharedChatStatus(agent: string, d: Pick<SharedChatDeps, 'p
   return { pid: state.pid, deviceId: state.deviceId, startedAt: state.startedAt, ...(state.socket ? { socket: state.socket } : {}) };
 }
 
-/** Stops the agent's shared server by its route (spec §3.3): logout, uninstall and login --chat. */
+/** Stops the agent's shared server by its route (spec §3.3): logout, uninstall, login --chat, and a new mcp-twake-chat. */
 export async function stopSharedChat(agent: string, d: Pick<SharedChatDeps, 'paths' | 'uid'>): Promise<'stopped' | 'none'> {
   const files = sharedChatFiles(d.paths, agent);
   const { state, refused } = await trustedState(files, accountOf(d));
@@ -393,4 +394,21 @@ export async function stopSharedChat(agent: string, d: Pick<SharedChatDeps, 'pat
     throw new TwakeAiError('unavailable', `The shared Twake Chat server for ${agent} (pid ${state.pid}) did not stop within ${GONE_MS / 1000} s: run this command again in a moment. ${hint}`);
   }
   return 'stopped';
+}
+
+/**
+ * Stops the shared server of every agent, the agents being the folders of the shared servers, and says whose it stopped:
+ * before mcp-twake-chat is replaced, none runs from its folder.
+ */
+export async function stopSharedChats(paths: AppPaths): Promise<string[]> {
+  const stopped: string[] = [];
+  for (const agent of await readdir(join(paths.dataDir, 'chat')).catch(() => [] as string[])) {
+    try {
+      checkAgentId(agent);
+    } catch {
+      continue;
+    }
+    if ((await stopSharedChat(agent, { paths })) === 'stopped') stopped.push(agent);
+  }
+  return stopped;
 }

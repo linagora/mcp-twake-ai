@@ -2,7 +2,7 @@ import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathOf, type Place } from './agents/locations.js';
 import { TwakeAiError } from './errors.js';
-import { npmRunner, serverDir, type Runner } from './installer.js';
+import { installFresh, npmRunner, serverDir, type Runner } from './installer.js';
 import type { AppPaths } from './paths.js';
 
 const PACKAGE = 'mcp-twake-ai';
@@ -30,8 +30,7 @@ export async function selfInstall(paths: AppPaths, version: string, run: Runner 
     }
   };
   if ((await installed()) !== version) {
-    await mkdir(dir, { recursive: true });
-    await run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--prefix', dir, '--no-audit', '--no-fund', '--save-exact', `${PACKAGE}@${version}`]);
+    await installFresh(dir, `${PACKAGE}@${version}`, run);
     if ((await installed()) !== version) throw new TwakeAiError('unavailable', `npm did not install ${PACKAGE}@${version} into ${dir}.`);
   }
   return selfInstalledCli(paths);
