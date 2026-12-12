@@ -792,16 +792,8 @@ describe('main: Twake Drive and Twake Chat', () => {
   /** As if run by npx: the CLI sits in npx's cache, and npm installs mcp-twake-ai itself into the prefix. */
   function underNpx(deps: CliDeps): string {
     deps.cliPath = join(deps.home, '.npm', '_npx', 'abc', 'node_modules', 'mcp-twake-ai', 'build', 'bin.js');
-    const npm = fakeNpm(deps.paths);
-    const installed = join(serverDir(deps.paths, 'mcp-twake-ai'), 'node_modules', 'mcp-twake-ai');
-    deps.runInstall = async (command, args) => {
-      const self = args.find((arg) => arg.startsWith('mcp-twake-ai@'));
-      if (!self) return npm(command, args);
-      await mkdir(join(installed, 'build'), { recursive: true });
-      await writeFile(join(installed, 'package.json'), JSON.stringify({ name: 'mcp-twake-ai', version: self.split('@')[1], bin: { 'mcp-twake-ai': 'build/bin.js' } }));
-      await writeFile(join(installed, 'build', 'bin.js'), '');
-    };
-    return installed;
+    deps.runInstall = fakeNpm(deps.paths);
+    return join(serverDir(deps.paths, 'mcp-twake-ai'), 'node_modules', 'mcp-twake-ai');
   }
 
   it('under npx, export too points to the copy installed in the prefix', async () => {

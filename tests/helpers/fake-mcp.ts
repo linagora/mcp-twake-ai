@@ -2,8 +2,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CATALOG } from '../../src/catalog.js';
 import type { ServiceId } from '../../src/broker.js';
-import { serverDir, type Runner } from '../../src/installer.js';
+import { serverDir, writeServerManifest, type Runner } from '../../src/installer.js';
 import type { AppPaths } from '../../src/paths.js';
+import { packageVersion } from '../../src/version.js';
 
 /**
  * A stdio MCP server speaking newline-delimited JSON-RPC: it answers initialize, asks the client
@@ -42,23 +43,68 @@ export async function installFakeMcp(
   extra: Record<string, unknown> = {},
 ): Promise<void> {
   const pkg = CATALOG[service];
-  const dir = join(serverDir(paths, pkg.name), 'node_modules', pkg.name);
-  await mkdir(join(dir, 'build'), { recursive: true });
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: pkg.name, version, type: 'module', bin: { [pkg.name]: 'build/index.js' }, ...extra }));
-  await writeFile(join(dir, 'build', 'index.js'), script);
+  await writeFakePackage(join(serverDir(paths, pkg.name), 'node_modules', pkg.name), pkg.name, script, version, extra);
+  // installed by this mcp-twake-ai: setup does not install it again
+  await writeServerManifest(serverDir(paths, pkg.name), packageVersion());
 }
 
-/** An npm that records its arguments and "installs" fake packages. */
-export function fakeNpm(paths: AppPaths): Runner & { calls: string[][] } {
+async function writeFakePackage(dir: string, name: string, script: string, version: string, extra: Record<string, unknown> = {}, bin = 'build/index.js'): Promise<void> {
+  await mkdir(join(dir, 'build'), { recursive: true });
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version, type: 'module', bin: { [name]: bin }, ...extra }));
+  await writeFile(join(dir, bin), script);
+}
+
+/** The version of `dependency` installed in `folder` (a --prefix), as `npm ls` says it. */
+export async function dependencyVersion(folder: string, dependency: string): Promise<string | undefined> {
+  try {
+    return (JSON.parse(await readFile(join(folder, 'node_modules', dependency, 'package.json'), 'utf8')) as { version?: string }).version;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The version npm keeps for `dependency` in `prefix`: the one its package-lock.json locks, else the one its node_modules has. */
+async function keptVersion(prefix: string, dependency: string): Promise<string | undefined> {
+  const lock = await readFile(join(prefix, 'package-lock.json'), 'utf8').then((text) => JSON.parse(text) as { packages?: Record<string, { version?: string }> }, () => undefined);
+  return lock?.packages?.[`node_modules/${dependency}`]?.version ?? (await dependencyVersion(prefix, dependency));
+}
+
+/** The folder an npm command installs into. */
+export const prefixOf = (args: string[]) => args[args.indexOf('--prefix') + 1];
+
+type FakeNpm = Runner & { calls: string[][]; publish(dependency: string, version: string): void };
+
+/**
+ * An npm that records its arguments and "installs" fake packages (a pinned server, or mcp-twake-ai itself) into its
+ * --prefix, with their dependency cross-spawn.
+ * As npm does, it keeps the version of a dependency the folder already has (in its package-lock.json or its node_modules):
+ * a version published since (`publish`) reaches only an install into an empty folder.
+ */
+export function fakeNpm(_paths: AppPaths): FakeNpm {
   const calls: string[][] = [];
+  const published: Record<string, string> = { 'cross-spawn': '7.0.6' };
   const run = (async (_command: string, args: string[]) => {
     calls.push(args);
+    const prefix = prefixOf(args);
     for (const spec of args.filter((arg) => arg.startsWith('mcp-twake-'))) {
-      const service = (Object.keys(CATALOG) as ServiceId[]).find((s) => spec.startsWith(`${CATALOG[s].name}@`));
-      if (service) await installFakeMcp(paths, service, FAKE_MCP, spec.split('@')[1]);
+      const [name, version] = spec.split('@');
+      if (name === 'mcp-twake-ai') await writeFakePackage(join(prefix, 'node_modules', name), name, '', version, {}, 'build/bin.js');
+      else if (Object.values(CATALOG).some((pkg) => pkg.name === name)) await writeFakePackage(join(prefix, 'node_modules', name), name, FAKE_MCP, version);
+      else continue;
+      const locked: Record<string, { version: string }> = {};
+      for (const [dependency, latest] of Object.entries(published)) {
+        const installed = (await keptVersion(prefix, dependency)) ?? latest;
+        await mkdir(join(prefix, 'node_modules', dependency), { recursive: true });
+        await writeFile(join(prefix, 'node_modules', dependency, 'package.json'), JSON.stringify({ name: dependency, version: installed }));
+        locked[`node_modules/${dependency}`] = { version: installed };
+      }
+      await writeFile(join(prefix, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: locked }));
     }
-  }) as Runner & { calls: string[][] };
+  }) as FakeNpm;
   run.calls = calls;
+  run.publish = (dependency, version) => {
+    published[dependency] = version;
+  };
   return run;
 }
 
