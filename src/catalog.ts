@@ -18,7 +18,7 @@ export interface McpPackage {
  */
 export const CATALOG: Record<ServiceId, McpPackage> = {
   mail: { name: 'mcp-twake-mail', version: '6.0.0', approval: 'JMAP' },
-  dav: { name: 'mcp-twake-dav', version: '5.0.0', approval: 'DAV' },
+  dav: { name: 'mcp-twake-dav', version: '5.1.0', approval: 'DAV' },
   drive: { name: 'mcp-twake-drive', version: '0.5.1', approval: 'TWAKE_DRIVE' },
   chat: { name: 'mcp-twake-chat', version: '0.9.0', approval: 'MATRIX' },
   space: { name: 'mcp-twake-space', version: '0.3.0', approval: 'TWAKE_SPACE' },
