@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - Mail is pinned to mcp-twake-mail 5.0.0, whose answers are lighter: `get_email` and `get_thread_emails` give each e-mail's text without its HTML (`includeHtml: true` adds it), `list_mailboxes` leaves each mailbox's rights, sort order and thread counts to `get_mailbox`, and the JSON is compact. `search_emails` gives `total` only when the server sends it, which Twake Mail's does not, and `hasMore` says whether more results remain.
+- Twake Calendar is pinned to mcp-twake-dav 5.0.0: without `DAV_DEFAULT_CALENDAR`, the questions about your agenda read your main calendar, as the server names it, rather than every calendar your account sees, so a colleague's meeting in a calendar shared with you no longer lands in your agenda. `setup --env dav.DAV_DEFAULT_CALENDAR=all` reads every calendar again: the README says how.
 
 ### Fixed
 
