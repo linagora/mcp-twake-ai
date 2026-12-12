@@ -4,11 +4,19 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
 ### Added
 
 - `mcp-twake-ai gateway`, for the MCP clients that speak only HTTP (#49). `gateway serve` offers every service on `127.0.0.1`, one address per service, read-only: only the tools a server marks `readOnlyHint` are listed and run. A client brings an access token of your identity provider, for the audience `twake-ai-gateway` and with your email, and must be allowed with `gateway allow <client_id>` (`gateway remove` takes it back). The `401` points to the identity provider (RFC 9728), for the clients that sign in with OAuth. `logout` and `uninstall` remove every client; once the session has expired, each call says to run `mcp-twake-ai login`; `status` shows whether the gateway answers and each client's last call. New dependency: jose 6.3.1.
 - `gateway install` starts the gateway at each login, without administrator rights: a LaunchAgent on macOS, a unit of `systemd --user` on Linux, a value of the Run key on Windows. A supervisor starts it again after a crash, after 1 s, then twice as long each time, up to a minute. The gateway reads the keys of the identity provider at the first token: it starts before the network is up. `gateway stop` and `gateway start` stop and start it, `gateway uninstall` removes the service. `logout` stops the gateway, through a route that only this account can use; `uninstall` also removes its service.
 - Twake Chat through the gateway, at `/chat`: the gateway is one more agent, `gateway`, with a device of its own, which `gateway install` signs in once. It joins that agent's shared Chat server at the first request that needs it (an mcp-twake-chat older than 0.7.0 runs as its child, as `run chat` starts it), sends its token only to a server that proves it holds it, starts it again when it has gone, and closes its session after 10 minutes without a call, so the server can stop. Without a Chat session, each call says to run `mcp-twake-ai login --chat --agent gateway`; once a client may use Chat, `status` shows the gateway's device.
+
+### Changed
+
+- Mail is pinned to mcp-twake-mail 5.0.0, whose answers are lighter: `get_email` and `get_thread_emails` give each e-mail's text without its HTML (`includeHtml: true` adds it), `list_mailboxes` leaves each mailbox's rights, sort order and thread counts to `get_mailbox`, and the JSON is compact. `search_emails` gives `total` only when the server sends it, which Twake Mail's does not, and `hasMore` says whether more results remain.
+- Twake Calendar is pinned to mcp-twake-dav 5.0.0: without `DAV_DEFAULT_CALENDAR`, the questions about your agenda read your main calendar, as the server names it, rather than every calendar your account sees, so a colleague's meeting in a calendar shared with you no longer lands in your agenda. `setup --env dav.DAV_DEFAULT_CALENDAR=all` reads every calendar again: the README says how.
+- Twake Chat is pinned to mcp-twake-chat 0.9.0: a start resumes the sync of the previous one instead of asking the homeserver for every room again, about 3 s instead of 11 to 15 s on an account with 302 rooms. The first start after the update still syncs every room. The Twake Chat stores keep that sync too.
 
 ### Fixed
 

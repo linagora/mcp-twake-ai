@@ -164,19 +164,19 @@ Two things to know: a variable set here applies to the service in every agent th
 - Running it again changes nothing. With fewer `--services`, it removes the entries you left out.
 - It exits with 1 when something you asked for was not done (an agent not installed, an entry left alone).
 
-### Your calendars, not every calendar shared with you
+### Your calendar, or every calendar shared with you
 
-Twake Calendar's server reads every calendar your account can see, the ones colleagues share with you included. A question such as "what's on my calendar today?" then lists their meetings too, sometimes the same meeting several times. Name the calendar it should use when the assistant does not name one:
+When the assistant does not name a calendar, the questions about your agenda read your main calendar, as Twake Calendar names it: "what's on my calendar today?" leaves out the meetings of the calendars colleagues share with you. To read every calendar your account can see instead, as mcp-twake-dav did before 5.0.0, or one calendar of your choice:
 
 ```sh
-mcp-twake-ai setup --agents claude-code --services mail,dav --yes --env 'dav.DAV_DEFAULT_CALENDAR=Jane Doe'
-mcp-twake-ai status --print-env dav   # DAV_DEFAULT_CALENDAR=Jane Doe is in the list
+mcp-twake-ai setup --agents claude-code --services mail,dav --yes --env 'dav.DAV_DEFAULT_CALENDAR=all'
+mcp-twake-ai status --print-env dav   # DAV_DEFAULT_CALENDAR=all is in the list
 ```
 
-- The value is the calendar's name, as Twake Calendar shows it: ask your assistant to list your calendars to see them.
+- The value is `all`, or a calendar's name as Twake Calendar shows it (`dav.DAV_DEFAULT_CALENDAR=Jane Doe`): ask your assistant to list your calendars to see them.
 - Give the `--agents` and `--services` you set up (`mcp-twake-ai status` lists the entries): without `--services`, `setup` takes every service of your account, Twake Chat included.
 - Start a new session of your agent: the server reads the variable when it starts.
-- The assistant can still name another calendar, or search them all with `calendar: "all"`.
+- The assistant can still name another calendar, a group of them (`"mine"`, `"writable"`, `"read-only"`), or search them all with `calendar: "all"`.
 - Every agent that runs Twake Calendar gets it, a new sign-in to the same account keeps it, and `--env dav.DAV_DEFAULT_CALENDAR=` forgets it.
 
 ### Check, sign out, uninstall
@@ -191,7 +191,7 @@ mcp-twake-ai uninstall                                # shows what it would remo
 
 - `status` checks the Twake session, Twake Drive, each agent's Chat device (and the gateway's, once a client may use Chat through it), that every entry is the one mcp-twake-ai wrote, and that each server answers through its entry. It exits with 1 when something is wrong, and says what.
 - `logout` revokes the session at the identity provider, removes "Twake AI" from the Drive connected devices, signs every Chat device out, then deletes the secrets and the cached tokens.
-- `uninstall --yes` removes the entries it wrote (`--force` for those changed by hand), signs out, and deletes the servers, the configuration, the cache and the journal. The Twake Chat stores hold the local index of your messages: they are kept unless you add `--delete-chat-stores`.
+- `uninstall --yes` removes the entries it wrote (`--force` for those changed by hand), signs out, and deletes the servers, the configuration, the cache and the journal. The Twake Chat stores hold the local index of your messages and the sync of your rooms: they are kept unless you add `--delete-chat-stores`.
 
 **One Twake Chat server per agent.** A Matrix device has one end-to-end encryption store, which one process at a time may use. With mcp-twake-chat 0.7.0 or later, every client of an agent (two Claude Code windows, the Hermes gateway and its desktop, `mcp-twake-ai call chat`) shares one Chat server: the first client starts it, the next ones join it, and it stops on its own after 10 minutes without a client, or when `logout`, `uninstall` or `login --chat` stop it. On Linux and macOS (mcp-twake-chat 0.8.0 and later), it listens on a Unix socket, `<data>/chat/<agent>/server.sock`, in a folder only your account can enter: no TCP port, and no other account of the computer can reach it. On Windows, or when that path would be longer than 100 bytes, it listens on `127.0.0.1` with a token of its own, and proves it holds the token before any client sends it. Either way, the token is kept in `<data>/chat/<agent>/server.json` (its log is `server.log` next to it), and `status` shows it (`shared server: pid …, up since …, device …`, and `socket …` on Linux and macOS). A client that is connected when `login --chat` gives the agent a new device moves to the new device at its next request. With an older mcp-twake-chat, each client starts its own server, as before.
 
