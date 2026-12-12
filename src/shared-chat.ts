@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { CATALOG, serviceEnv, type CatalogContext } from './catalog.js';
 import type { TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
-import { entryPoint, serverDir } from './installer.js';
+import { entryPoint, serverDir } from './installed.js';
 import type { AppPaths } from './paths.js';
 import { endpointFetch, type Endpoint } from './endpoint.js';
 import { probe, proves } from './proof.js';
