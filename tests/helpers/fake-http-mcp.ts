@@ -179,7 +179,17 @@ setTimeout(
         mkdirSync(dirname(stateFile), { recursive: true });
         const temporary = stateFile + '.' + process.pid + '.tmp';
         writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
-        renameSync(temporary, stateFile);
+        // on Windows, the rename fails with EPERM while a client has the state file left behind open (it reads it as the
+        // server starts): it goes through once that reader closes it, a moment later (#42)
+        for (const deadline = Date.now() + 5_000; ; ) {
+          try {
+            renameSync(temporary, stateFile);
+            break;
+          } catch (error) {
+            if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() > deadline) throw error;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+          }
+        }
       }
       process.stderr.write('fake-chat ready\\n');
     };

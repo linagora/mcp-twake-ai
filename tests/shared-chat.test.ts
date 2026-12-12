@@ -9,7 +9,7 @@ import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { createHmac } from 'node:crypto';
 import { chmod, lstat, readdir, readFile, stat, symlink, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { journalFile } from '../src/journal.js';
 import type { AppPaths } from '../src/paths.js';
@@ -91,6 +91,24 @@ async function silentPort(): Promise<number> {
   servers.push(server as unknown as Server);
   return (server.address() as AddressInfo).port;
 }
+
+/**
+ * Preloaded into the fake server, Windows on any system: its first renames onto a file that exists fail with EPERM, as
+ * they do there while another process has that file open.
+ */
+const BUSY_RENAME = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const rename = fs.renameSync;
+let refusals = 3;
+fs.renameSync = (from, to) => {
+  if (fs.existsSync(to) && refusals-- > 0) {
+    process.stderr.write('busy-rename: refused\\n');
+    throw Object.assign(new Error("EPERM: operation not permitted, rename '" + from + "' -> '" + to + "'"), { errno: -4048, code: 'EPERM', syscall: 'rename', path: String(from), dest: String(to) });
+  }
+  return rename(from, to);
+};
+syncBuiltinESMExports();
+`;
 
 const stateOf = async (file: string) => JSON.parse(await readFile(file, 'utf8')) as { pid: number; url: string; token: string; deviceId: string };
 const lockPid = async (paths: AppPaths, device = 'DEVICEONE') => Number(await readFile(join(paths.dataDir, 'chat', AGENT, device, '.lock'), 'utf8').catch(() => '0'));
@@ -188,6 +206,20 @@ describe('the shared Chat server of an agent', () => {
     const server = await enterSharedChat(AGENT, sharedDeps(paths));
     expect(server.pid).not.toBe(dead);
     expect((await stateOf(files.state)).pid).toBe(server.pid);
+  });
+
+  it('publishes its state over the one left behind while Windows still refuses to replace it', { timeout: 30_000 }, async () => {
+    const { root, paths, files } = await setup();
+    // on Windows, a rename over a file another process has open (mcp-twake-ai reading the state file left behind, as it
+    // does every 250 ms while the server starts) fails with EPERM until that reader closes it (#42)
+    const busy = join(root, 'busy-rename.mjs');
+    await writeFile(busy, BUSY_RENAME);
+    await mkdir(files.dir, { recursive: true, mode: 0o700 });
+    await writeFile(files.state, JSON.stringify(fakeState(await deadPid(), await closedPort())), { mode: 0o600 });
+    const nodeOptions = `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(busy).href}`.trim();
+    const server = await enterSharedChat(AGENT, sharedDeps(paths, { extra: { NODE_OPTIONS: nodeOptions } }));
+    expect((await stateOf(files.state)).pid).toBe(server.pid);
+    expect(await readFile(files.log, 'utf8')).toContain('busy-rename: refused');
   });
 
   it('never joins nor stops what answers without the token', { timeout: 30_000 }, async () => {
