@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Twake Calendar reads only the user's own calendars, in every agent, the gateway and `mcp-twake-ai call`: mcp-twake-ai sets `DAV_CALENDARS=mine`, which mcp-twake-dav reads from 5.1.0. Its tools that read no longer list or read the calendars colleagues share with the user, and say why when asked for one; the tools that write are unchanged. `setup --env dav.DAV_CALENDARS=all` gives back every calendar: the README says how. A `dav.DAV_DEFAULT_CALENDAR` set to `all`, as 0.6.0 suggested, or to a group of shared calendars keeps every calendar readable. A running gateway takes the change when it starts again.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added
