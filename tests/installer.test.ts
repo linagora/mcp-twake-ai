@@ -45,16 +45,16 @@ describe('ensureInstalled', () => {
     const npm = fakeNpm(paths);
     const lines: string[] = [];
     expect(await ensureInstalled(paths, ['mail', 'chat', 'mail'], { run: npm, print: (line) => lines.push(line) })).toEqual([
-      'mcp-twake-mail@5.0.0',
+      'mcp-twake-mail@6.0.0',
       'mcp-twake-chat@0.9.0',
     ]);
     expect(npm.calls.map((args) => args.map((arg) => (arg === prefixOf(args) ? '<folder>' : arg)))).toEqual([
-      ['install', '--prefix', '<folder>', '--no-audit', '--no-fund', '--save-exact', 'mcp-twake-mail@5.0.0'],
+      ['install', '--prefix', '<folder>', '--no-audit', '--no-fund', '--save-exact', 'mcp-twake-mail@6.0.0'],
       ['install', '--prefix', '<folder>', '--no-audit', '--no-fund', '--save-exact', 'mcp-twake-chat@0.9.0'],
     ]);
     // one folder per server: hoisted together, matrix-js-sdk's @babel/runtime 8 broke cozy-client (mcp-twake-drive)
     expect(new Set(npm.calls.map(prefixOf)).size).toBe(2);
-    expect(await installedVersion(paths, 'mcp-twake-mail')).toBe('5.0.0');
+    expect(await installedVersion(paths, 'mcp-twake-mail')).toBe('6.0.0');
     // npm 11 refuses --allow-scripts for a project: the prefix's package.json allows sqlite3's build instead
     expect(JSON.parse(await readFile(join(serverDir(paths, 'mcp-twake-chat'), 'package.json'), 'utf8'))).toMatchObject({ private: true, allowScripts: { sqlite3: true } });
     expect(lines.join('\n')).toContain('mcp-twake-chat@0.9.0');
@@ -66,7 +66,7 @@ describe('ensureInstalled', () => {
     await installFakeMcp(paths, 'mail');
     await installFakeMcp(paths, 'dav', undefined, '4.0.0');
     const npm = fakeNpm(paths);
-    expect(await ensureInstalled(paths, ['mail', 'dav'], { run: npm, print: () => undefined })).toEqual(['mcp-twake-dav@5.0.0']);
+    expect(await ensureInstalled(paths, ['mail', 'dav'], { run: npm, print: () => undefined })).toEqual(['mcp-twake-dav@5.1.0']);
     expect(await ensureInstalled(paths, ['mail', 'dav'], { run: npm, print: () => undefined })).toEqual([]);
     expect(npm.calls).toHaveLength(1);
   });

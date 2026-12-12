@@ -4,9 +4,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
 ### Changed
 
 - Twake Calendar reads only the user's own calendars, in every agent, the gateway and `mcp-twake-ai call`: mcp-twake-ai sets `DAV_CALENDARS=mine`, which mcp-twake-dav reads from 5.1.0. Its tools that read no longer list or read the calendars colleagues share with the user, and say why when asked for one; the tools that write are unchanged. `setup --env dav.DAV_CALENDARS=all` gives back every calendar: the README says how. A `dav.DAV_DEFAULT_CALENDAR` set to `all`, as 0.6.0 suggested, or to a group of shared calendars keeps every calendar readable. A running gateway takes the change when it starts again.
+- Mail is pinned to mcp-twake-mail 6.0.0, whose search results are lighter: `search_emails` gives each e-mail's id, thread, sender, subject, date, flags, mailbox names and a preview cut to 100 characters, and leaves its recipients and the rest to `get_email`. On a real mailbox, a page of results takes a little over half its size. It also asks to narrow the filters rather than page through the results.
+- Twake Calendar is pinned to mcp-twake-dav 5.1.0, the first version to read `DAV_CALENDARS`. With `mine`, the definitions of its seven tools that read no longer mention the groups of calendars: they take 8.9 KB instead of 10.9.
 
 ## [0.6.0] - 2026-12-12
 
