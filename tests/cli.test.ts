@@ -8,7 +8,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { main, readLineFrom, type CliDeps, type Io } from '../src/cli.js';
 import { writePrivateFile } from '../src/files.js';
 import { chooseVault, openVault } from '../src/vault.js';
-import { OIDC_REFRESH_KEY } from '../src/grants.js';
+import { matrixKey, OIDC_REFRESH_KEY } from '../src/grants.js';
 import { CANCEL } from './helpers/scripted-prompter.js';
 import { startFakeIdp, type FakeIdp } from './helpers/fake-idp.js';
 import { tempPaths } from './helpers/tmp.js';
@@ -307,6 +307,27 @@ describe('main: Twake Drive and Twake Chat', () => {
     const token = captureIo();
     expect(await main(['token', 'chat', '--agent', 'hermes'], token, deps)).toBe(0);
     expect(JSON.parse(token.out)).toMatchObject({ device_id: 'DEVICE1', user_id: '@alice:example.com' });
+  });
+
+  it("shows in status the gateway's Twake Chat once a client may use it, and how to connect it until it is", async () => {
+    const deps = await signedIn();
+    deps.platform = 'linux';
+    await allowGatewayClient(deps.paths, 'cedar', ['chat']);
+    // a gateway that is not running, on a port nothing listens on: status asks no gateway of this computer
+    const closed = createTcpServer().listen(0, '127.0.0.1');
+    await new Promise((resolve) => closed.once('listening', resolve));
+    const port = (closed.address() as AddressInfo).port;
+    await new Promise((resolve) => closed.close(resolve));
+    await (await recordGatewayState(deps.paths, port, new Date())).written();
+    const before = captureIo();
+    expect(await main(['status', '--no-start'], before, deps)).toBe(1);
+    expect(before.out).toContain('  ✗ Twake Chat (gateway): Twake Chat is not connected for gateway: run `mcp-twake-ai login --chat --agent gateway`.\n');
+    const io = captureIo();
+    deps.readLine = async () => (await fetch(/(http:\/\/127\.0\.0\.1:\d+\/_matrix\S+)/.exec(io.out)?.[1] ?? '', { redirect: 'manual' })).headers.get('location') ?? '';
+    expect(await main(['login', '--chat', '--agent', 'gateway'], io, deps)).toBe(0);
+    const after = captureIo();
+    expect(await main(['status', '--no-start'], after, deps)).toBe(0);
+    expect(after.out).toContain('  ✓ Twake Chat (gateway): @alice:example.com (device DEVICE1)\n');
   });
 
   it('asks to sign in before connecting a service', async () => {
@@ -969,9 +990,11 @@ describe('main: gateway', () => {
     expect(allow.out).toBe('cedar may use mail, dav through the gateway:\n  http://127.0.0.1:8790/mail\n  http://127.0.0.1:8790/dav\n');
     expect(allow.err).toContain('twake-ai-gateway');
     expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
-    // every service but Twake Chat when none is named
-    expect(await main(['gateway', 'allow', 'other', '--port', '9000'], captureIo(), deps)).toBe(0);
-    expect((await loadGatewayClients(deps.paths)).other).toEqual({ services: ['mail', 'dav', 'drive', 'space', 'project'] });
+    // every service when none is named, Twake Chat included
+    const every = captureIo();
+    expect(await main(['gateway', 'allow', 'other', '--port', '9000'], every, deps)).toBe(0);
+    expect((await loadGatewayClients(deps.paths)).other).toEqual({ services: ['mail', 'dav', 'drive', 'chat', 'space', 'project'] });
+    expect(every.out).toContain('  http://127.0.0.1:9000/chat\n');
     const remove = captureIo();
     expect(await main(['gateway', 'remove', 'cedar'], remove, deps)).toBe(0);
     expect(remove.out).toBe('cedar can no longer use the gateway.\n');
@@ -1006,7 +1029,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1052,9 +1075,15 @@ describe('main: gateway', () => {
         if (gateway.up) return Response.json({ resource_name: 'Twake Mail (read-only), through mcp-twake-ai' });
         throw new TypeError('fetch failed');
       }
+      // the homeserver signs the gateway's Chat device out (logout, uninstall)
+      if (url.endsWith('/_matrix/client/v3/logout')) return Response.json({});
       return passThrough(input, init);
     }) as typeof fetch;
     expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    // its Twake Chat device already signed in, as the first `gateway install` leaves it
+    const config = (await loadConfig(deps.paths))!;
+    await saveConfig(deps.paths, { ...config, chat: { gateway: { userId: '@alice:example.com', deviceId: 'GATEWAYDEVICE' } } });
+    await (await openVault(config.vault, deps.paths)).set(matrixKey('gateway', 'access_token'), 'syt-gateway');
     return { deps, ran, detached, gateway };
   }
 
@@ -1074,6 +1103,28 @@ describe('main: gateway', () => {
     const again = captureIo();
     expect(await main(['gateway', 'uninstall'], again, deps)).toBe(0);
     expect(again.out).toBe('The gateway service was not installed.\n');
+  });
+
+  it('connects Twake Chat for the gateway once its service is installed, unless it already is', async () => {
+    const synapse = await startFakeSynapse();
+    try {
+      const { deps } = await serviceDesktop('linux');
+      const config = (await loadConfig(deps.paths))!;
+      await saveConfig(deps.paths, { ...config, chat: {}, environment: { ...config.environment, matrix: { homeserver: synapse.url } } });
+      const install = captureIo();
+      // the address the browser comes back to, pasted
+      deps.readLine = async () => {
+        const url = /(http:\/\/127\.0\.0\.1:\d+\/_matrix\S+)/.exec(install.out)?.[1] ?? '';
+        return (await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '';
+      };
+      expect(await main(['gateway', 'install'], install, deps)).toBe(0);
+      expect(install.out).toContain('Twake Chat connected for gateway as @alice:example.com (device DEVICE1).');
+      const again = captureIo();
+      expect(await main(['gateway', 'install'], again, deps)).toBe(0);
+      expect(again.out).toBe('The gateway answers at http://127.0.0.1:8790, and starts at each login.\n');
+    } finally {
+      await synapse.close();
+    }
   });
 
   it('installs its service on Windows in the Run key, and starts its supervisor now', async () => {
@@ -1118,7 +1169,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1142,7 +1193,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1186,7 +1237,7 @@ describe('main: gateway', () => {
       account: async () => ({ issuer: idp.url, email: 'alice@example.com' }),
       keys: createLocalJWKSet({ keys: [] }),
       clients: async () => ({}),
-      command: async () => {
+      reach: async () => {
         throw new Error('no server in this test');
       },
       version: '0',
@@ -1213,7 +1264,7 @@ describe('main: gateway', () => {
       ['gateway', 'open'],
       ['gateway', 'allow'],
       ['gateway', 'allow', 'a', 'b'],
-      ['gateway', 'allow', 'cedar', '--services', 'chat'],
+      ['gateway', 'allow', 'cedar', '--services', 'mail,calendar'],
       ['gateway', 'allow', 'cedar', '--services', ''],
       ['gateway', 'allow', 'ce dar'],
       ['gateway', 'allow', 'cedar', '--port', '70000'],

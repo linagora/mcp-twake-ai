@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CATALOG } from './catalog.js';
+import { CATALOG, serviceEnv, type CatalogContext } from './catalog.js';
+import type { TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
 import { entryPoint, serverDir } from './installer.js';
 import type { AppPaths } from './paths.js';
@@ -73,6 +74,42 @@ export function sharedChatEnv(paths: AppPaths, agent: string, level = 1, platfor
   const socket = sharedChatSocket(paths, agent, level, platform);
   const common = { MCP_TRANSPORT: 'http', MCP_HTTP_STATE_FILE: sharedChatFiles(paths, agent).state, MCP_HTTP_EXIT_WHEN_IDLE_MS: '600000' };
   return socket ? { ...common, MCP_HTTP_SOCKET: socket } : { ...common, MCP_HTTP_HOST: '127.0.0.1', MCP_HTTP_PORT: '0' };
+}
+
+/** The variables that configure mcp-twake-chat: a shared server takes them from mcp-twake-ai only, never from a client. */
+const CHAT_CONFIG_ENV = /^(MATRIX_|MCP_|TOM_|USER_|LOG_LEVEL$)/;
+
+/** A client's environment as the shared server takes it (`own`): what it says about Chat left out (`ignored`). */
+export function clientEnv(env: NodeJS.ProcessEnv): { own: Record<string, string>; ignored: string[] } {
+  const own: Record<string, string> = {};
+  const ignored: string[] = [];
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (CHAT_CONFIG_ENV.test(name)) ignored.push(name);
+    else own[name] = value;
+  }
+  return { own, ignored: ignored.sort() };
+}
+
+/**
+ * How a client of the agent finds or starts its shared server (spec shared-chat §3): the server's environment is built
+ * again at each entry, from the config as it is then (`login --chat` may have given the agent another device meanwhile),
+ * and from the client's own environment without what it says about Chat.
+ */
+export function sharedChatDeps(
+  agent: string,
+  level: number,
+  d: Pick<SharedChatDeps, 'paths' | 'env' | 'nodePath' | 'stderr'> & { config(): Promise<TwakeAiConfig>; context(config: TwakeAiConfig): CatalogContext },
+): SharedChatDeps {
+  const { own } = clientEnv(d.env);
+  return {
+    paths: d.paths,
+    env: d.env,
+    nodePath: d.nodePath,
+    buildEnv: async () => ({ ...own, ...serviceEnv('chat', agent, d.context(await d.config())), ...sharedChatEnv(d.paths, agent, level) }),
+    deviceId: async () => (await d.config()).chat?.[agent]?.deviceId ?? '',
+    stderr: d.stderr,
+  };
 }
 
 /**

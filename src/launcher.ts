@@ -8,7 +8,7 @@ import { checkAgentId } from './grants.js';
 import { entryPoint } from './installer.js';
 import type { AppPaths } from './paths.js';
 import { proxyShared } from './proxy.js';
-import { enterSharedChat, sharedChatEnv, sharedHttpLevel, type SharedChatDeps } from './shared-chat.js';
+import { clientEnv, enterSharedChat, sharedChatDeps, sharedHttpLevel } from './shared-chat.js';
 
 export interface LaunchDeps {
   paths: AppPaths;
@@ -29,9 +29,6 @@ async function requireConfig(paths: AppPaths) {
   if (!config) throw new TwakeAiError('login_required', 'mcp-twake-ai is not set up on this computer: run `mcp-twake-ai login --email <address>`.');
   return config;
 }
-
-/** The variables that configure mcp-twake-chat: a shared server takes them from mcp-twake-ai only, never from a client. */
-const CHAT_CONFIG_ENV = /^(MATRIX_|MCP_|TOM_|USER_|LOG_LEVEL$)/;
 
 export async function runService(service: ServiceId, agent: string, deps: LaunchDeps): Promise<number> {
   checkAgentId(agent);
@@ -72,25 +69,18 @@ async function runSharedChat(
   level: number,
 ): Promise<number> {
   // the server serves every client of the agent alike: what one client's environment says about Chat is left out
-  const own: Record<string, string> = {};
-  const ignored: string[] = [];
-  for (const [name, value] of Object.entries(deps.env)) {
-    if (value === undefined) continue;
-    if (CHAT_CONFIG_ENV.test(name)) ignored.push(name);
-    else own[name] = value;
-  }
+  const { ignored } = clientEnv(deps.env);
   if (ignored.length > 0) {
-    process.stderr.write(`mcp-twake-ai: the shared Twake Chat server ignores ${ignored.sort().join(', ')} from this client's environment: it serves every client of ${agent} alike.\n`);
+    process.stderr.write(`mcp-twake-ai: the shared Twake Chat server ignores ${ignored.join(', ')} from this client's environment: it serves every client of ${agent} alike.\n`);
   }
-  const shared: SharedChatDeps = {
+  const shared = sharedChatDeps(agent, level, {
     paths: deps.paths,
     env: deps.env,
     nodePath: deps.nodePath,
-    // read again at each entry: login --chat may have given the agent another device meanwhile
-    buildEnv: async () => ({ ...own, ...serviceEnv('chat', agent, ctx(await requireConfig(deps.paths))), ...sharedChatEnv(deps.paths, agent, level) }),
-    deviceId: async () => (await requireConfig(deps.paths)).chat?.[agent]?.deviceId ?? '',
+    config: () => requireConfig(deps.paths),
+    context: ctx,
     stderr: (text) => void process.stderr.write(text),
-  };
+  });
   const first = await enterSharedChat(agent, shared);
   return proxyShared({
     url: first.url,

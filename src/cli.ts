@@ -40,7 +40,7 @@ import { userInfo } from 'node:os';
 import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATTENDED_NAME, writeCliSettings } from './cli-call.js';
 import { t } from './i18n.js';
 import { GATEWAY_USAGE, gatewayCommand } from './gateway-cli.js';
-import { DEFAULT_GATEWAY_PORT, gatewayAnswers, gatewayStateFile, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
+import { DEFAULT_GATEWAY_PORT, GATEWAY_AGENT, gatewayAnswers, gatewayStateFile, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
 import { detachProcess, serviceInstalled, uninstallService, type ServicePlace } from './gateway-service.js';
 import { runFile, type FileRunner } from './run-file.js';
 
@@ -264,6 +264,7 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
         version: packageVersion(),
         context: (config) => catalogContext(config, deps),
         broker: async (config) => ({ paths: deps.paths, config, vault: await openVault(config.vault, deps.paths), http: { fetch: deps.fetch, now: deps.now, sleep: deps.sleep }, now: deps.now }),
+        connectChat: async (agent) => void (await connectService({ chat: true, agent }, io, deps)),
         stdout: (text) => io.stdout(text),
         stderr: (text) => io.stderr(text),
       });
@@ -761,6 +762,14 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
   };
   report(await checkSession(broker), 'Twake session');
   if (config.drive) report(await checkDrive(broker), 'Twake Drive');
+  // an agent's Twake Chat: its device, then its shared server when one runs
+  const showChat = async (agent: string) => {
+    const chat = await checkChat(broker, agent);
+    healthy &&= chat.ok;
+    io.stdout(`  ${mark(chat)} Twake Chat (${agent}): ${chat.detail}\n`);
+    const shared = await sharedChatStatus(agent, { paths: d.paths });
+    if (shared) io.stdout(`    shared server: pid ${shared.pid}, up since ${shared.startedAt ?? '?'}, device ${shared.deviceId}${shared.socket ? `, socket ${shared.socket}` : ''}\n`);
+  };
   if (d.accountHome !== undefined) {
     const allowed = await readCliSettings(cliSettingsFile(d.platform, d.accountHome)).then((s) => s.allowedUnattended, () => []);
     if (allowed.length) io.stdout(`Allowed to write without a terminal: ${allowed.join(', ')}\n`);
@@ -786,6 +795,8 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
     }
     // an unreadable list was reported above: it does not mean no client
     if (answers && gatewayClients !== undefined && !withClients) io.stdout('  no client allowed: `mcp-twake-ai gateway allow <client_id>` lets one in\n');
+    // once a client may use Chat: the gateway's own device, which `gateway install` connects
+    if (Object.values(gatewayClients ?? {}).some(({ services }) => services.includes('chat'))) await showChat(GATEWAY_AGENT);
   }
   const adapters = await createAdapters({ platform: d.platform, env: d.env, home: d.home, now: () => new Date(d.now() * 1000) });
   const wanted = values.agents === undefined ? (Object.keys(config.agents ?? {}).filter(isAgentId) as AgentId[]) : values.agents.split(',').map((name) => name.trim());
@@ -816,13 +827,7 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
       healthy &&= symbol === '✓';
       io.stdout(`  ${symbol} ${state.name.padEnd(14)} ${words}\n`);
     }
-    if (states.some((state) => state.service === 'chat')) {
-      const chat = await checkChat(broker, name);
-      healthy &&= chat.ok;
-      io.stdout(`  ${mark(chat)} Twake Chat (${name}): ${chat.detail}\n`);
-      const shared = await sharedChatStatus(name, { paths: d.paths });
-      if (shared) io.stdout(`    shared server: pid ${shared.pid}, up since ${shared.startedAt ?? '?'}, device ${shared.deviceId}${shared.socket ? `, socket ${shared.socket}` : ''}\n`);
-    }
+    if (states.some((state) => state.service === 'chat')) await showChat(name);
   }
   return healthy ? 0 : 1;
 }

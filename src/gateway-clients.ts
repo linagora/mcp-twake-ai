@@ -15,13 +15,9 @@ export const GATEWAY_AUDIENCE = 'twake-ai-gateway';
 export const DEFAULT_GATEWAY_PORT = 8790;
 /** The scopes a client asks for: the email claim tells the gateway whose token it is. */
 export const GATEWAY_SCOPES = ['openid', 'email'];
-/** Twake Chat joins later, as the agent `gateway` of the shared server (#49). */
-export const GATEWAY_SERVICES = SERVICE_IDS.filter((service) => service !== 'chat');
+/** The agent the gateway is to Twake Chat: its own device, signed in with `login --chat --agent gateway`. */
+export const GATEWAY_AGENT = 'gateway';
 const CLIENT_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
-
-export function isGatewayService(value: string): value is ServiceId {
-  return (GATEWAY_SERVICES as string[]).includes(value);
-}
 
 export function isClientId(value: string): boolean {
   return CLIENT_ID.test(value);

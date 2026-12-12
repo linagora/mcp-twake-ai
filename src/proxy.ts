@@ -1,7 +1,7 @@
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { endpointFetch, refused } from './endpoint.js';
-import { NotOurServer, proves } from './proof.js';
+import { refused } from './endpoint.js';
+import { NotOurServer, provenFetch } from './proof.js';
 import { isJSONRPCNotification, isJSONRPCRequest, type JSONRPCMessage, type JSONRPCRequest, type RequestId } from '@modelcontextprotocol/sdk/types.js';
 
 /** The one message of the MCP handshake the proxy sends itself, when it opens a session on its own. */
@@ -281,13 +281,8 @@ class Relay {
    * came (the server stopped, crashed, closed the session), the request is answered with an error instead of never.
    */
   private async watchedFetch(url: string | URL, init: RequestInit | undefined, token: string, socket: string | undefined): Promise<Response> {
-    // every request, the token and the agent's message in it, goes only to a server that proved it holds the token: the
-    // server may have gone since the last one, and another account of this machine listen on its port
-    const endpoint = new URL(url);
-    endpoint.search = '';
-    if (!(await proves({ url: endpoint.href, socket }, token))) throw new NotOurServer(endpoint.href);
-    // the token goes the way the proof came: through the socket, when the server listens on one
-    const response = await endpointFetch({ url: String(url), socket })(url, init);
+    // the agent's message goes only to a server that proved it holds the token
+    const response = await provenFetch({ url: String(url), socket }, token)(url, init);
     const id = requestIdOf(init);
     if (id === undefined || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
     const reader = response.body.getReader();

@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { getToken, type BrokerDeps, type ServiceId } from './broker.js';
+import { getToken, isServiceId, SERVICE_IDS, type BrokerDeps, type ServiceId } from './broker.js';
 import { serviceEnv, type CatalogContext } from './catalog.js';
 import { loadConfig, type TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
@@ -12,12 +12,11 @@ import {
   allowGatewayClient,
   checkClientId,
   DEFAULT_GATEWAY_PORT,
+  GATEWAY_AGENT,
   GATEWAY_AUDIENCE,
-  GATEWAY_SERVICES,
   gatewayAnswers,
   gatewayStateFile,
   gatewayStopFile,
-  isGatewayService,
   loadGatewayClients,
   readGatewayState,
   recordGatewayState,
@@ -27,11 +26,12 @@ import {
   type GatewayStateRecorder,
 } from './gateway-clients.js';
 import { installService, startService, supervise, uninstallService, whereItSays, type ServiceDeps, type ServicePlace } from './gateway-service.js';
-import type { GatewayAccount } from './gateway.js';
+import type { ChatServer, GatewayAccount, UpstreamCommand } from './gateway.js';
 import { entryPoint } from './installer.js';
 import { journal } from './journal.js';
 import type { AppPaths } from './paths.js';
 import type { FileRunner } from './run-file.js';
+import { enterSharedChat, sharedChatDeps, sharedHttpLevel } from './shared-chat.js';
 
 export const GATEWAY_USAGE = `  mcp-twake-ai gateway install [--port <port>]
   mcp-twake-ai gateway uninstall
@@ -63,6 +63,8 @@ export interface GatewayCliDeps {
   context: (config: TwakeAiConfig) => CatalogContext;
   /** the broker of the account, which tells whether a service can still get a token */
   broker: (config: TwakeAiConfig) => Promise<BrokerDeps>;
+  /** connects Twake Chat for an agent, as `login --chat --agent` does */
+  connectChat(agent: string): Promise<void>;
   stdout(text: string): void;
   stderr(text: string): void;
   /** resolves when the gateway or its supervisor must stop (a signal) */
@@ -101,10 +103,10 @@ async function knownPort(paths: AppPaths): Promise<number> {
 }
 
 function services(list: string | undefined): ServiceId[] {
-  if (list === undefined) return [...GATEWAY_SERVICES];
+  if (list === undefined) return [...SERVICE_IDS];
   const wanted = list.split(',').map((s) => s.trim()).filter(Boolean);
-  const unknown = wanted.filter((s) => !isGatewayService(s));
-  if (wanted.length === 0 || unknown.length > 0) throw usage(`--services takes some of ${GATEWAY_SERVICES.join(', ')}${unknown.length ? `, not ${unknown.join(', ')}` : ''}.`);
+  const unknown = wanted.filter((s) => !isServiceId(s));
+  if (wanted.length === 0 || unknown.length > 0) throw usage(`--services takes some of ${SERVICE_IDS.join(', ')}${unknown.length ? `, not ${unknown.join(', ')}` : ''}.`);
   return [...new Set(wanted)] as ServiceId[];
 }
 
@@ -154,6 +156,8 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       );
       // the Run key carries no environment: the gateway started at login finds its files where the account's are
       if (d.platform === 'win32' && d.env.TWAKE_AI_HOME) d.stderr('TWAKE_AI_HOME is not seen by the gateway started at login: set it for your account (setx TWAKE_AI_HOME ...).\n');
+      // then the gateway's own Twake Chat device, signed in once
+      if (!(await configured(d.paths)).chat?.[GATEWAY_AGENT]) await d.connectChat(GATEWAY_AGENT);
       if (Object.keys(await loadGatewayClients(d.paths)).length === 0) d.stderr('No client may use it yet: allow one with `mcp-twake-ai gateway allow <client_id>`.\n');
       return 0;
     }
@@ -238,7 +242,25 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       // the server, the SDK and jose are loaded here only: every other command, `token` first, starts without them
       const { issuerKeys, startGateway } = await import('./gateway.js');
       const own = Object.fromEntries(Object.entries(d.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-      const broker = await d.broker(config);
+      // each server as `run` starts it, for the agent `gateway`; what this process's environment sets wins, as in `run`
+      const command = async (service: ServiceId, current: TwakeAiConfig): Promise<UpstreamCommand> => ({
+        command: d.nodePath,
+        args: [await entryPoint(d.paths, service)],
+        env: { ...serviceEnv(service, GATEWAY_AGENT, d.context(current)), ...own },
+      });
+      // Twake Chat as `run chat` reaches it, the config read again at each connection: `login --chat --agent gateway`
+      // applies without a restart
+      const chat = async (): Promise<UpstreamCommand | ChatServer> => {
+        const current = await configured(d.paths);
+        // mcp-twake-chat signs in before it listens: without a token it would stop, and say less than this
+        await getToken('chat', await d.broker(current), GATEWAY_AGENT);
+        const level = await sharedHttpLevel(d.paths);
+        if (level < 1) return command('chat', current);
+        return enterSharedChat(
+          GATEWAY_AGENT,
+          sharedChatDeps(GATEWAY_AGENT, level, { paths: d.paths, env: d.env, nodePath: d.nodePath, config: () => configured(d.paths), context: (c) => d.context(c), stderr: (text) => d.stderr(text) }),
+        );
+      };
       // drawn at each start, kept in the state file only: what stops this gateway through its route
       const control = randomBytes(32).toString('hex');
       let stopAsked!: () => void;
@@ -250,12 +272,12 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
         account,
         keys: issuerKeys(config.environment.oidc.issuer),
         clients: () => loadGatewayClients(d.paths),
-        // each server as `run` starts it, for the agent `gateway`; what this process's environment sets wins, as in `run`
-        command: async (service) => ({ command: d.nodePath, args: [await entryPoint(d.paths, service)], env: { ...serviceEnv(service, 'gateway', d.context(config)), ...own } }),
+        reach: (service) => (service === 'chat' ? chat() : command(service, config)),
         version: d.version,
         journal: (line) => void journal(d.paths, line),
-        // the token the server would ask for, from the cache or renewed under the lock it shares with the servers
-        session: async (service) => void (await getToken(service, broker)),
+        // the token the server would ask for, from the cache or renewed under the lock it shares with the servers; the
+        // config read again at each call, as the servers read it
+        session: async (service) => void (await getToken(service, await d.broker(await configured(d.paths)), GATEWAY_AGENT)),
         called: (clientId, service) => state?.called(clientId, service, new Date()),
         control: { token: control, stop: () => stopAsked() },
       });
@@ -266,7 +288,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
         await gateway.close();
         throw new TwakeAiError('unavailable', `The gateway cannot write ${gatewayStateFile(d.paths)} (${(error as Error).message}): it does not start, since nothing could stop it.`);
       }
-      d.stderr(`mcp-twake-ai gateway: ${GATEWAY_SERVICES.map((s) => `${gateway.url}/${s}`).join(', ')}\n`);
+      d.stderr(`mcp-twake-ai gateway: ${SERVICE_IDS.map((s) => `${gateway.url}/${s}`).join(', ')}\n`);
       await Promise.race([(d.stopped ?? signalled)(), askedToStop]);
       await gateway.close();
       await state.written();
