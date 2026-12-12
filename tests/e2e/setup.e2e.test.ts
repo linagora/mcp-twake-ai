@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -147,12 +147,20 @@ describe('mcp-twake-ai setup, end to end', () => {
   it.runIf(process.env.MCP_TWAKE_AI_E2E === '1')('is accepted by the real Claude Code, which connects to the server', { timeout: 120_000 }, async () => {
     const real = await findExecutable('claude', { platform: process.platform, env: process.env, home: '' });
     expect(real, 'claude must be installed for MCP_TWAKE_AI_E2E=1').toBeDefined();
-    const { env } = await computer();
+    const { env, home } = await computer();
     const configDir = join(await tempDir(), 'real claude');
     await mkdir(configDir);
     const realEnv = { ...env, PATH: process.env.PATH ?? '', CLAUDE_CONFIG_DIR: configDir };
     expect(setup(realEnv, '--agents', 'claude-code', '--services', 'mail', '--yes')).toContain('Claude Code: done.');
-    const shown = execFileSync(real!, ['mcp', 'get', 'twake-mail'], { env: realEnv, encoding: 'utf8' });
+    // Claude Code checks a server only in a folder the user trusts: trust a project folder, as its dialog would (#62)
+    const project = join(home, 'project');
+    await mkdir(project);
+    const folder = await realpath(project);
+    const claudeJson = join(configDir, '.claude.json');
+    const settings = JSON.parse(await readFile(claudeJson, 'utf8')) as { projects?: Record<string, object> };
+    settings.projects = { ...settings.projects, [folder]: { hasTrustDialogAccepted: true } };
+    await writeFile(claudeJson, JSON.stringify(settings));
+    const shown = execFileSync(real!, ['mcp', 'get', 'twake-mail'], { cwd: folder, env: realEnv, encoding: 'utf8' });
     expect(shown).toContain('Connected');
   });
 });
