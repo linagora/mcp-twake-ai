@@ -1,5 +1,4 @@
 import { resolveSrv } from 'node:dns/promises';
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { getToken, isServiceId, SERVICE_IDS, type ServiceId } from './broker.js';
@@ -35,6 +34,7 @@ import { runService } from './launcher.js';
 import { sharedChatStatus, stopSharedChat } from './shared-chat.js';
 import { defaultServices, exportFiles, writeExport } from './exporter.js';
 import { ensureInstalled, prefixDir, type Runner } from './installer.js';
+import { packageVersion } from './version.js';
 import { join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { userInfo } from 'node:os';
 import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATTENDED_NAME, writeCliSettings } from './cli-call.js';
@@ -151,11 +151,6 @@ export function readLineFrom(input: NodeJS.ReadableStream, output: NodeJS.Writab
     rl.setPrompt(question);
     rl.prompt();
   });
-}
-
-export function packageVersion(): string {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-  return pkg.version;
 }
 
 const USAGE = `usage:

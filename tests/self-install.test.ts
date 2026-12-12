@@ -3,6 +3,7 @@ import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isNpxCache, removeShortcut, selfInstall, shortcutInPath, shortcutPath, writeShortcut } from '../src/self-install.js';
 import { serverDir } from '../src/installer.js';
+import { dependencyVersion, fakeNpm } from './helpers/fake-mcp.js';
 import { tempDir, tempPaths } from './helpers/tmp.js';
 
 describe('self-install', () => {
@@ -14,19 +15,21 @@ describe('self-install', () => {
 
   it('installs its own version into the private prefix, once', async () => {
     const { paths } = await tempPaths();
-    const calls: string[][] = [];
-    const run = async (_command: string, args: string[]) => {
-      calls.push(args);
-      const dir = join(serverDir(paths, 'mcp-twake-ai'), 'node_modules', 'mcp-twake-ai');
-      await mkdir(join(dir, 'build'), { recursive: true });
-      await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'mcp-twake-ai', version: '1.2.3', bin: { 'mcp-twake-ai': 'build/bin.js' } }));
-      await writeFile(join(dir, 'build', 'bin.js'), '');
-    };
-    const cli = await selfInstall(paths, '1.2.3', run);
+    const npm = fakeNpm(paths);
+    const cli = await selfInstall(paths, '1.2.3', npm);
     expect(cli).toBe(join(serverDir(paths, 'mcp-twake-ai'), 'node_modules', 'mcp-twake-ai', 'build', 'bin.js'));
-    expect(calls[0]).toContain('mcp-twake-ai@1.2.3');
-    expect(await selfInstall(paths, '1.2.3', run)).toBe(cli);
-    expect(calls).toHaveLength(1);
+    expect(npm.calls[0]).toContain('mcp-twake-ai@1.2.3');
+    expect(await selfInstall(paths, '1.2.3', npm)).toBe(cli);
+    expect(npm.calls).toHaveLength(1);
+  });
+
+  it('installs a new version of itself into an empty folder, so that it gets the fixes its dependencies published since', async () => {
+    const { paths } = await tempPaths();
+    const npm = fakeNpm(paths);
+    await selfInstall(paths, '0.5.1', npm);
+    npm.publish('cross-spawn', '7.1.2');
+    await selfInstall(paths, '0.6.0', npm);
+    expect(await dependencyVersion(serverDir(paths, 'mcp-twake-ai'), 'cross-spawn')).toBe('7.1.2');
   });
 
   it('writes a shortcut that starts the installed command, and says whether it is in PATH', async () => {
