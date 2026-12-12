@@ -234,6 +234,18 @@ describe('the gateway', () => {
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['read_me']);
   });
 
+  it('says why a server could not start, from the last lines it wrote', { timeout: 30_000 }, async () => {
+    // as mcp-twake-dav says it cannot reach its server, then stops: the cause first, the example last
+    const said = ['Cannot find server at https://dav.example.com.', '', 'Fix: Check the DAV_URL is spelled correctly and the server exists.', 'Example: DAV_URL=https://dav.example.com'].join('\n');
+    const failing = join(await tempDir(), 'failing.mjs');
+    await writeFile(failing, `console.error(${JSON.stringify(`\n${said}\n`)});\nprocess.exitCode = 1;\n`);
+    const g = await gateway({ cedar: { services: ['dav'] } }, { reach: async () => ({ command: process.execPath, args: [failing], env: { PATH: process.env.PATH ?? '' } }) });
+    const client = await connect(`${g.url}/dav`, await g.sign());
+    await expect(client.listTools()).rejects.toThrow(
+      'could not start: Cannot find server at https://dav.example.com. Fix: Check the DAV_URL is spelled correctly and the server exists. Example: DAV_URL=https://dav.example.com (',
+    );
+  });
+
   it('answers a request it cannot read, and a list of clients it cannot read, and goes on', { timeout: 30_000 }, async () => {
     const g = await gateway(undefined, {
       clients: async () => {

@@ -173,7 +173,13 @@ class Upstream {
       await client.connect(transport);
     } catch (error) {
       if (current()) this.forget();
-      const said = this.stderr.trim().split('\n').pop();
+      // its last lines, not its last one: mcp-twake-dav writes the server it cannot find, then an example
+      const said = this.stderr
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(-10)
+        .join(' ');
       throw new McpError(ErrorCode.InternalError, `${CATALOG[this.service].name} could not start${said ? `: ${said}` : ''} (${(error as Error).message})`);
     }
     return client;
