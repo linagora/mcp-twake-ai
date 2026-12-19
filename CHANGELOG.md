@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Mail is pinned to mcp-twake-mail 7.0.0, whose search by subject finds only what was asked and whose threads are lighter. `search_emails` with `subject` keeps only the e-mails whose subject holds the words asked, whatever their case, accents and punctuation: the JMAP server of Twake splits a word such as "P16", and on a real mailbox 19 of the first 20 results did not hold it. Its next page starts at `nextPosition`. `get_thread_emails` sends the latest 20 e-mails of a thread, each without its preview and the text it quotes from the others, and cut after 5000 characters (`limit`, `includeQuotes` and `maxBodyChars` change that): a real thread of 10 e-mails takes 14 382 characters instead of 47 795.
+- Twake Calendar is pinned to mcp-twake-dav 5.2.0, whose events say more. The tools that read show the description of each event, cut after 500 characters, its organizer, the rule a series repeats by, its categories and its link; `get_event` gives one event whole by its UID. A real week of 44 events takes 29 921 characters instead of 20 358.
+
 ## [0.7.0] - 2026-12-13
 
 ### Changed
