@@ -45,7 +45,7 @@ const cmd = (service: string, agent?: string) => `'/usr/bin/node' '/opt/twake-ai
 describe('catalog', () => {
   it('pins the six MCP servers', () => {
     expect(Object.fromEntries(Object.entries(CATALOG).map(([service, pkg]) => [service, `${pkg.name}@${pkg.version}`]))).toEqual({
-      mail: 'mcp-twake-mail@6.0.0',
+      mail: 'mcp-twake-mail@7.0.0',
       dav: 'mcp-twake-dav@5.1.0',
       drive: 'mcp-twake-drive@0.5.1',
       chat: 'mcp-twake-chat@0.9.0',

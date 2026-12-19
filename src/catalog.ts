@@ -17,7 +17,7 @@ export interface McpPackage {
  * These versions run *_TOKEN_COMMAND through the system shell, so they work on Windows too.
  */
 export const CATALOG: Record<ServiceId, McpPackage> = {
-  mail: { name: 'mcp-twake-mail', version: '6.0.0', approval: 'JMAP' },
+  mail: { name: 'mcp-twake-mail', version: '7.0.0', approval: 'JMAP' },
   dav: { name: 'mcp-twake-dav', version: '5.1.0', approval: 'DAV' },
   drive: { name: 'mcp-twake-drive', version: '0.5.1', approval: 'TWAKE_DRIVE' },
   chat: { name: 'mcp-twake-chat', version: '0.9.0', approval: 'MATRIX' },
