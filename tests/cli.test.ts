@@ -979,7 +979,16 @@ describe('main: gateway', () => {
     const deps = await testDeps();
     const allow = captureIo();
     expect(await main(['gateway', 'allow', 'cedar', '--services', 'mail,dav'], allow, deps)).toBe(0);
-    expect(allow.out).toBe('cedar may use mail, dav through the gateway:\n  http://127.0.0.1:8790/mail\n  http://127.0.0.1:8790/dav\n');
+    expect(allow.out).toBe(
+      [
+        'cedar may use mail, dav through the gateway, all at one address:',
+        '  http://127.0.0.1:8790/mcp',
+        'or each at its own:',
+        '  http://127.0.0.1:8790/mail',
+        '  http://127.0.0.1:8790/dav',
+        '',
+      ].join('\n'),
+    );
     expect(allow.err).toContain('twake-ai-gateway');
     expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
     // every service when none is named, Twake Chat included

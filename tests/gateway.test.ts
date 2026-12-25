@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ServiceId } from '../src/broker.js';
 import { saveConfig } from '../src/config.js';
 import { TwakeAiError } from '../src/errors.js';
 import { checkToken, issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
@@ -29,15 +30,16 @@ import { sampleConfig, sampleContext } from './helpers/sample-config.js';
 import { shortTempPaths, tempDir, tempPaths } from './helpers/tmp.js';
 
 const sdk = (module: string) => pathToFileURL(join(fileURLToPath(new URL('../node_modules/@modelcontextprotocol/sdk/dist/esm/', import.meta.url)), module)).href;
-const FAKE_SERVER = `import { writeFileSync } from 'node:fs';
+const FAKE_SERVER = `import { existsSync, writeFileSync } from 'node:fs';
 import { McpServer } from '${sdk('server/mcp.js')}';
 import { StdioServerTransport } from '${sdk('server/stdio.js')}';
 const mcp = new McpServer({ name: 'fake-mail', version: '1' });
 const text = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 const write = async () => { writeFileSync(process.env.FAKE_WROTE, 'written'); return text({ wrote: true }); };
-mcp.registerTool('read_me', { description: 'reads', annotations: { readOnlyHint: true } }, async () => text({ read: true }));
+mcp.registerTool('read_me', { description: 'reads', annotations: { readOnlyHint: true } }, async () => text({ read: true, service: process.env.FAKE_SERVICE }));
 mcp.registerTool('write_me', { description: 'writes', annotations: { readOnlyHint: false } }, write);
 mcp.registerTool('no_hint', { description: 'says nothing of what it does' }, write);
+if (existsSync(process.env.FAKE_NEWER)) mcp.registerTool('read_more', { description: 'a newer version', annotations: { readOnlyHint: true } }, async () => text({ read: true }));
 await mcp.connect(new StdioServerTransport());
 `;
 
@@ -54,20 +56,31 @@ async function keys() {
   return { jwks: createLocalJWKSet({ keys: [jwk] }), privateKey };
 }
 
-async function gateway(clients: GatewayClients = { cedar: { services: ['mail'] } }, more: Partial<GatewayOptions> = {}) {
+/**
+ * A gateway whose servers are all the fake one. `starting` runs before each of them starts: it throws for a service
+ * that cannot be reached, and takes its time for one that is slow.
+ */
+async function gateway(
+  clients: GatewayClients = { cedar: { services: ['mail'] } },
+  { starting, ...more }: Partial<GatewayOptions> & { starting?: (service: ServiceId) => void | Promise<void> } = {},
+) {
   const dir = await tempDir();
   const server = join(dir, 'fake.mjs');
   await writeFile(server, FAKE_SERVER);
   const wrote = join(dir, 'wrote');
+  // once this file is there, the server started next is a newer version, with one more tool
+  const newer = join(dir, 'newer');
   const { jwks, privateKey } = await keys();
   const lines: string[] = [];
-  const reach: GatewayOptions['reach'] = async () => ({ command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, PATH: process.env.PATH ?? '' } });
   const started = await startGateway({
     port: 0,
     account: async () => ({ issuer: ISSUER, email: EMAIL }),
     keys: jwks,
     clients: async () => clients,
-    reach,
+    reach: async (service) => {
+      await starting?.(service);
+      return { command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, FAKE_NEWER: newer, FAKE_SERVICE: service, PATH: process.env.PATH ?? '' } };
+    },
     version: '0',
     journal: (line) => void lines.push(line),
     ...more,
@@ -90,7 +103,7 @@ async function gateway(clients: GatewayClients = { cedar: { services: ['mail'] }
     })
       .setProtectedHeader({ alg: 'RS256', kid: 'k1', typ })
       .sign(key);
-  return { ...started, sign, lines, wrote, reach };
+  return { ...started, sign, lines, wrote, newer };
 }
 
 async function connect(url: string, token: string) {
@@ -146,7 +159,7 @@ describe('the gateway', () => {
     const client = await connect(`${g.url}/mail`, await g.sign());
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['read_me']);
     const read = await client.callTool({ name: 'read_me', arguments: {} });
-    expect(JSON.parse((read.content as { text: string }[])[0].text)).toEqual({ read: true });
+    expect(JSON.parse((read.content as { text: string }[])[0].text)).toEqual({ read: true, service: 'mail' });
     await expect(client.callTool({ name: 'write_me', arguments: {} })).rejects.toThrow(/only offers the tools that read/);
     await expect(client.callTool({ name: 'no_hint', arguments: {} })).rejects.toThrow(/only offers the tools that read/);
     expect(existsSync(g.wrote)).toBe(false);
@@ -205,7 +218,11 @@ describe('the gateway', () => {
 
   it('refuses a client that is not allowed, and a service its client was not given', { timeout: 30_000 }, async () => {
     const g = await gateway({ cedar: { services: ['dav'] } });
-    expect((await raw(`${g.url}/mail`, { authorization: `Bearer ${await g.sign()}` })).status).toBe(403);
+    const refused = await raw(`${g.url}/mail`, { authorization: `Bearer ${await g.sign()}` });
+    expect(refused.status).toBe(403);
+    // what to run keeps the services it has: `gateway allow` replaces them
+    expect(JSON.parse(refused.body)).toEqual({ error: 'cedar may not use mail: run `mcp-twake-ai gateway allow cedar --services dav,mail`' });
+    expect(g.lines).toContain('gateway refused cedar for mail: not allowed');
     expect((await raw(`${g.url}/mail`, { authorization: `Bearer ${await g.sign({ client_id: 'stranger' })}` })).status).toBe(403);
   });
 
@@ -218,16 +235,12 @@ describe('the gateway', () => {
   });
 
   it('tries again to start a server that could not start, at the next request', { timeout: 30_000 }, async () => {
-    const upstream: { reach?: GatewayOptions['reach'] } = {};
     let failures = 1;
     const g = await gateway(undefined, {
-      reach: async (service) => {
+      starting: () => {
         if (failures-- > 0) throw new Error('Twake Mail is not installed');
-        if (!upstream.reach) throw new Error('no server yet');
-        return upstream.reach(service);
       },
     });
-    upstream.reach = g.reach;
     const client = await connect(`${g.url}/mail`, await g.sign());
     await expect(client.listTools()).rejects.toThrow(/not installed/);
     // not 10 minutes later, once the server has been left idle: now
@@ -298,6 +311,154 @@ describe('the gateway', () => {
   it('has no route that stops it when it drew no token', { timeout: 30_000 }, async () => {
     const g = await gateway();
     expect((await raw(`${g.url}/control/stop`, { authorization: 'Bearer anything' }, '')).status).toBe(403);
+  });
+});
+
+describe('the gateway: every service at one address', () => {
+  it('asks for a token there as at the address of a service', { timeout: 30_000 }, async () => {
+    const g = await gateway();
+    const answer = await raw(`${g.url}/mcp`, {});
+    expect(answer.status).toBe(401);
+    const metadata = `${g.url}/.well-known/oauth-protected-resource/mcp`;
+    expect(answer.headers['www-authenticate']).toContain(`resource_metadata="${metadata}"`);
+    const described = (await (await fetch(metadata)).json()) as Record<string, unknown>;
+    expect(described).toMatchObject({ resource: `${g.url}/mcp`, authorization_servers: [ISSUER], scopes_supported: ['openid', 'email'] });
+  });
+
+  it('serves the tools that read of each service its client may use, named after their service', { timeout: 30_000 }, async () => {
+    const calls: string[] = [];
+    const g = await gateway({ cedar: { services: ['mail', 'dav'] } }, { called: (clientId, service) => void calls.push(`${clientId} ${service}`) });
+    const client = await connect(`${g.url}/mcp`, await g.sign());
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['mail_read_me', 'dav_read_me']);
+    const read = await client.callTool({ name: 'dav_read_me', arguments: {} });
+    expect(JSON.parse((read.content as { text: string }[])[0].text)).toEqual({ read: true, service: 'dav' });
+    // `status` and the journal name the service, as at its own address
+    expect(calls).toEqual(['cedar dav']);
+    expect(g.lines.some((line) => line.startsWith('gateway cedar dav read_me → ok'))).toBe(true);
+  });
+
+  it('refuses the tools that write, and a service its client may not use, or no longer', { timeout: 30_000 }, async () => {
+    const clients: GatewayClients = { cedar: { services: ['mail', 'dav'] } };
+    const g = await gateway(clients);
+    const client = await connect(`${g.url}/mcp`, await g.sign());
+    for (const name of ['mail_write_me', 'mail_no_hint']) {
+      await expect(client.callTool({ name, arguments: {} }), name).rejects.toThrow(/is not served by the gateway, which only offers the tools that read/);
+    }
+    expect(existsSync(g.wrote)).toBe(false);
+    // a name that says no service: the client learns how they are named, and the journal keeps the refusal
+    for (const name of ['read_me', 'notes_read_me']) {
+      await expect(client.callTool({ name, arguments: {} }), name).rejects.toThrow(`${name} is not a tool of this address, where each one is named after its service, as in mail_search_emails.`);
+      expect(g.lines).toContain(`gateway refused cedar for ${name}: no such tool`);
+    }
+    // what to run keeps the services it has: `gateway allow` replaces them
+    await expect(client.callTool({ name: 'drive_read_me', arguments: {} })).rejects.toThrow('cedar may not use drive: run `mcp-twake-ai gateway allow cedar --services mail,dav,drive`');
+    // a service taken back leaves the session that is open
+    clients.cedar = { services: ['mail'] };
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['mail_read_me']);
+    await expect(client.callTool({ name: 'dav_read_me', arguments: {} })).rejects.toThrow(/cedar may not use dav/);
+    clients.cedar = { services: [] };
+    const answer = await raw(`${g.url}/mcp`, { authorization: `Bearer ${await g.sign()}` });
+    expect(answer.status).toBe(403);
+    expect(JSON.parse(answer.body)).toEqual({
+      error: 'cedar may not use the gateway: run `mcp-twake-ai gateway allow cedar` for every service, or add `--services mail,dav` for some of them',
+    });
+  });
+
+  it('keeps an open session to its address, to its client, and to a client that may still use it', { timeout: 30_000 }, async () => {
+    const clients: GatewayClients = { cedar: { services: ['mail'] }, other: { services: ['mail'] } };
+    const g = await gateway(clients);
+    const opened = await raw(`${g.url}/mcp`, { authorization: `Bearer ${await g.sign()}` });
+    const session = { 'mcp-session-id': String(opened.headers['mcp-session-id']), 'mcp-protocol-version': '2025-06-18' };
+    const list = async (path: string, clientId: string) => {
+      const authorization = `Bearer ${await g.sign({ client_id: clientId })}`;
+      return (await raw(`${g.url}/${path}`, { authorization, ...session }, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }))).status;
+    };
+    expect(await list('mcp', 'cedar')).toBe(200);
+    // the same client at the address of one service, then another client at the same address
+    expect(await list('mail', 'cedar')).toBe(404);
+    expect(await list('mcp', 'other')).toBe(404);
+    // as `gateway remove cedar` leaves the list
+    delete clients.cedar;
+    expect(await list('mcp', 'cedar')).toBe(403);
+  });
+
+  /**
+   * A gateway whose client may use Mail and Calendar, where a service named in `down` cannot be reached, for this
+   * reason. `reached`: each service it asked to reach, in order.
+   */
+  async function withDown(down: Partial<Record<ServiceId, string>>, more: Partial<GatewayOptions> = {}) {
+    const reached: ServiceId[] = [];
+    const starting = (service: ServiceId) => {
+      reached.push(service);
+      const why = down[service];
+      if (why) throw new TwakeAiError('unavailable', why);
+    };
+    const g = await gateway({ cedar: { services: ['mail', 'dav'] } }, { starting, ...more });
+    const client = await connect(`${g.url}/mcp`, await g.sign());
+    return { ...g, client, reached, names: async () => (await client.listTools()).tools.map((tool) => tool.name) };
+  }
+
+  it('lists the tools it knows without starting their server again: a call does', { timeout: 30_000 }, async () => {
+    const g = await withDown({}, { idleMs: 1 });
+    expect(await g.names()).toEqual(['mail_read_me', 'dav_read_me']);
+    // idle for a moment: both servers are let go
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await g.names()).toEqual(['mail_read_me', 'dav_read_me']);
+    expect(g.reached).toEqual(['mail', 'dav']);
+    await g.client.callTool({ name: 'dav_read_me', arguments: {} });
+    expect(g.reached).toEqual(['mail', 'dav', 'dav']);
+  });
+
+  it('lists the tools of an updated server after the first call to it', { timeout: 30_000 }, async () => {
+    const g = await withDown({}, { idleMs: 1 });
+    expect(await g.names()).toEqual(['mail_read_me', 'dav_read_me']);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await writeFile(g.newer, '');
+    await g.client.callTool({ name: 'mail_read_me', arguments: {} });
+    expect(await g.names()).toEqual(['mail_read_me', 'mail_read_more', 'dav_read_me']);
+  });
+
+  it('serves the others when a service cannot be reached, and that one as soon as it can', { timeout: 30_000 }, async () => {
+    const down: Partial<Record<ServiceId, string>> = { dav: 'Cannot find server at https://dav.example.com.' };
+    const g = await withDown(down);
+    expect(await g.names()).toEqual(['mail_read_me']);
+    expect(g.lines).toContain('gateway cedar dav → tools not listed: Cannot find server at https://dav.example.com.');
+    delete down.dav;
+    expect(await g.names()).toEqual(['mail_read_me', 'dav_read_me']);
+  });
+
+  it('says why when no service can be reached, rather than list no tool', { timeout: 30_000 }, async () => {
+    const g = await withDown({ mail: 'Twake Mail is not installed', dav: 'Cannot find server at https://dav.example.com.' });
+    await expect(g.names()).rejects.toThrow('mail: Twake Mail is not installed; dav: Cannot find server at https://dav.example.com.');
+  });
+
+  it('keeps listing the tools of a service it can no longer reach, so that a call to them says why', { timeout: 30_000 }, async () => {
+    const down: Partial<Record<ServiceId, string>> = {};
+    const g = await withDown(down, { idleMs: 1 });
+    expect(await g.names()).toEqual(['mail_read_me', 'dav_read_me']);
+    // idle for a moment: both servers are let go, and the next request has to reach them again
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    down.dav = 'No Twake session on this computer: run `mcp-twake-ai login`.';
+    expect(await g.names()).toEqual(['mail_read_me', 'dav_read_me']);
+    await expect(g.client.callTool({ name: 'dav_read_me', arguments: {} })).rejects.toThrow(down.dav);
+  });
+
+  it('does not make the others wait for a service that is slow to start', { timeout: 30_000 }, async () => {
+    let start = () => {};
+    const slow = new Promise<void>((resolve) => (start = resolve));
+    // before the gateway closes, which waits for a server that is starting
+    closing.push(async () => start());
+    const starting = (service: ServiceId) => (service === 'dav' ? slow : undefined);
+    const g = await gateway({ cedar: { services: ['mail', 'dav'] } }, { listMs: 100, starting });
+    const client = await connect(`${g.url}/mcp`, await g.sign());
+    // Mail has started: its tools are known at once, whatever the load of this computer
+    await client.callTool({ name: 'mail_read_me', arguments: {} });
+    const names = async () => (await client.listTools()).tools.map((tool) => tool.name);
+    expect(await names()).toEqual(['mail_read_me']);
+    expect(g.lines).toContain('gateway cedar dav → tools not listed: mcp-twake-dav did not list its tools within 0.1 s');
+    // it went on starting meanwhile
+    start();
+    await expect.poll(names, { timeout: 10_000, interval: 100 }).toEqual(['mail_read_me', 'dav_read_me']);
   });
 });
 
