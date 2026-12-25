@@ -17,7 +17,7 @@ npx mcp-twake-ai setup
 
 ## What is it?
 
-`mcp-twake-ai` sets up the six Twake.ai [Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers in your AI agents (Claude Code, Hermes, Claude Desktop, Cursor and VS Code), and gives any other agent a ready-made configuration.
+`mcp-twake-ai` sets up the six Twake.ai [Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers in your AI agents (Claude Code, Hermes, Claude Desktop, Cursor and VS Code), opens them to [Cedar](#cedar) through a gateway on your computer, and gives any other agent a ready-made configuration.
 
 You type your email address and sign in once at your Twake.ai identity provider. `mcp-twake-ai` finds your services, writes them into the agents you choose, then stays behind as their token broker: the refresh token sits in your operating system's keychain, and each MCP server gets a fresh access token whenever it needs one. No password or token is written into an agent's configuration.
 
@@ -70,7 +70,7 @@ The guided setup asks a few questions and changes nothing before you confirm. It
 
 <img src="assets/setup-3-sso.png" alt="The Device Authorization page of the identity provider, with the code WDJBMJHT ready to authorize" width="620">
 
-**3. Choose the agents and the services.** The agents found on this computer, and the services of your account, are ticked in advance.
+**3. Choose the agents and the services.** The agents found on this computer, and the services of your account, are ticked in advance. With [Cedar](#cedar), `setup` also asks its client ID at your identity provider.
 
 <img src="assets/setup-4-choose.png" alt="Claude Code and Cursor chosen; Mail, Calendar, Space and Project ticked among the services" width="760">
 
@@ -157,6 +157,8 @@ Two things to know: a variable set here applies to the service in every agent th
 | Claude Desktop (`claude-desktop`) | `claude_desktop_config.json`                                                                            | not supported: reads work, writes are refused |
 | Cursor (`cursor`)                 | `~/.cursor/mcp.json`                                                                                    | in Cursor                                     |
 | VS Code (`vscode`)                | `Code/User/mcp.json` of the default profile                                                             | in VS Code                                    |
+
+[Cedar](#cedar) is not in this list: it goes through the gateway, which the guided setup installs for it.
 
 - It only changes the entries it wrote. An entry with the same name configured by hand, or changed since, is left alone unless you add `--force`.
 - A file is copied to `<file>.bak-<date>` before it changes. Comments and other settings are kept.
@@ -247,6 +249,16 @@ One address, `/mcp`, serves every service the client may use: one server to add,
 `gateway install` makes the gateway a service of your account, without administrator rights: a LaunchAgent on macOS, a unit of `systemd --user` on Linux, a value of your Run key on Windows. At each login it starts a supervisor, which starts the gateway again after a crash (after 1 s, then twice as long each time, up to a minute). `gateway stop` stops it until the next login or `gateway start`, and `gateway uninstall` removes the service. The supervisor and the gateway write to `~/.local/state/twake-ai/gateway.log` (on Linux: `journalctl --user -u mcp-twake-ai-gateway`). On Windows, a console opens for a moment at login, while `gateway start` starts the supervisor without a window; the Run key carries no environment, so set `TWAKE_AI_HOME` for your account (`setx`) if you use it. Without the service, `gateway serve` runs the gateway in your terminal.
 
 The client signs in to your identity provider itself, with OAuth and PKCE (the gateway's `401` names the provider, RFC 9728), and sends an access token: a JWT signed by the provider, for the audience `twake-ai-gateway`, with your email, issued to a client you allowed with `gateway allow <client_id>`. At the identity provider, that client is public, requires PKCE, and gets JWT access tokens with `twake-ai-gateway` among their audiences and the user's claims in them (LemonLDAP::NG: `oidcRPMetaDataOptionsPublic`, `oidcRPMetaDataOptionsRequirePKCE`, `oidcRPMetaDataOptionsAccessTokenJWT`, `oidcRPMetaDataOptionsAdditionalAudiences`, `oidcRPMetaDataOptionsAccessTokenClaims`). The provider must also answer `/.well-known/oauth-authorization-server` with its metadata or a `404`: MCP clients built on the TypeScript SDK read that address first, and stop at the HTML page the LemonLDAP::NG portal returns there with a `200`. The gateway passes no token on: behind it, each server runs as `run` starts it, with your sign-in, and Twake Chat with the gateway's own device. `gateway remove <client_id>` stops a client at its next request; `logout` stops them all and the gateway with them (its service starts it again at the next login, with no client); `uninstall` also removes the service. Once your session has expired, each call says to run `mcp-twake-ai login`, and a Chat call without a Chat session, `mcp-twake-ai login --chat --agent gateway`. `status` shows whether the gateway answers, each client's last call and, once a client may use Chat, the gateway's Chat device; the journal has one line per call, without its arguments or result.
+
+#### Cedar
+
+[Cedar](https://github.com/hanneshapke/cedar) reaches its MCP servers over HTTP only. Run it on the same computer as mcp-twake-ai, since the gateway listens on `127.0.0.1` only, and choose it in the guided setup (`mcp-twake-ai setup`): it asks for Cedar's client ID at your identity provider, allows that client to read the services you choose, installs the gateway, then shows what to enter in Cedar. It writes nothing into Cedar's settings, which hold its secrets.
+
+1. Cedar refuses an address on your computer unless it runs with `MCP_ALLOW_PRIVATE=on`, which its documentation keeps for development: it also opens to Cedar every other http or private address. For its app, quit it, add `"MCP_ALLOW_PRIVATE": "on"` to `cedar_env` in `~/Library/Application Support/io.github.hanneshapke.cedar/config.json` (`%APPDATA%\io.github.hanneshapke.cedar\config.json` on Windows), then start it again.
+2. In Settings → MCP servers, add a server: URL `http://127.0.0.1:8790/mcp`, _Sign in with OAuth_, the client ID, your identity provider as the authorization server (issuer), and no client secret.
+3. Sign in, then review its tools: Cedar uses only those you approve.
+
+At the identity provider, Cedar's client is set up as described above, with the redirect URI that Cedar's form shows (`http://127.0.0.1:13000/api/oauth/mcp/callback` for its app).
 
 ## Files
 

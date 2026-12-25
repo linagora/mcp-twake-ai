@@ -47,6 +47,7 @@ src/
   installer.ts       # installs the pinned servers into a private folder
   launcher.ts        # `run`: starts a server with its environment
   agents/            # one adapter per agent: Claude Code, Hermes, Claude Desktop, Cursor, VS Code
+  cedar.ts           # Cedar in the guided setup, through the gateway
   exporter.ts        # `export` for any other agent
   status.ts, logout.ts, uninstall.ts, journal.ts
 tests/               # Vitest; helpers/ holds the fake servers, e2e/ the real Claude Code test

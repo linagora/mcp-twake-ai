@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { claudeCodeState, claudeDesktopConfig, cursorConfig, hermesHome, vscodeConfig } from '../../src/agents/locations.js';
+import { cedarConfig, claudeCodeState, claudeDesktopConfig, cursorConfig, hermesHome, vscodeConfig } from '../../src/agents/locations.js';
 import { tempDir } from '../helpers/tmp.js';
 
 const mac = { platform: 'darwin' as const, env: {}, home: '/Users/al' };
@@ -25,6 +25,11 @@ describe('agent configuration files, by OS', () => {
     expect(vscodeConfig({ ...linux, env: {} })).toBe('/home/al/.config/Code/User/mcp.json');
     expect(vscodeConfig(win)).toBe('C:\\Users\\Al Ice\\AppData\\Roaming\\Code\\User\\mcp.json');
     expect(vscodeConfig({ ...linux, env: { VSCODE_APPDATA: '/data' } })).toBe('/data/Code/User/mcp.json');
+  });
+
+  it("finds the settings of Cedar's app, in the folder named after its bundle identifier", () => {
+    expect(cedarConfig(mac)).toBe('/Users/al/Library/Application Support/io.github.hanneshapke.cedar/config.json');
+    expect(cedarConfig(win)).toBe('C:\\Users\\Al Ice\\AppData\\Roaming\\io.github.hanneshapke.cedar\\config.json');
   });
 });
 

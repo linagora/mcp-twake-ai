@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Added
 
 - The gateway serves every service a client may use at one address, `http://127.0.0.1:8790/mcp`: one server to add to an MCP client and one sign-in, instead of one per service (#49). Its tools are named after their service (`mail_search_emails`, `chat_get_unread`), and `gateway allow` applies to a session that is already open. A service that cannot be reached, or takes more than 15 s to start, leaves the others listed, and a list never starts a server whose tools are known. The address of each service stays as it was, and `gateway allow` prints them all.
+- The guided setup offers Cedar, which reaches its MCP servers over HTTP only. It asks for Cedar's client ID at the identity provider, allows that client to read the services chosen, installs the gateway, signs the gateway in to Twake Chat when Chat is chosen, then shows what to enter in Cedar and what its client needs at the identity provider. It writes nothing into Cedar's settings, which hold its secrets. `setup --agents cedar` says what to run instead.
 
 ### Fixed
 

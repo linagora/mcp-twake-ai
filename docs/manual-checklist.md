@@ -48,6 +48,14 @@ Run it with a real Twake.ai account, after `scripts/live.mjs` (`LIVE_EMAIL=… n
 - [ ] A write approved through elicitation (a draft email).
 - [ ] `mcp-twake-ai status`: everything is `✓`.
 
+## Cedar
+
+- [ ] `mcp-twake-ai setup` with Cedar ticked: `✓ Cedar · the gateway answers at …`, then what to enter in Cedar, whose own `config.json` is unchanged.
+- [ ] In Cedar, Settings > MCP servers: the server signs in, and its tools wait for review.
+- [ ] A read: "What is on my calendar tomorrow?"
+- [ ] A write: Cedar has no tool for it.
+- [ ] `mcp-twake-ai status`: `✓ Gateway`, with Cedar's client and its last call.
+
 ## To finish
 
 - [ ] `mcp-twake-ai uninstall` shows what it would remove; `mcp-twake-ai uninstall --yes` removes the entries, revokes the authorizations and deletes the files; the Chat stores stay (unless `--delete-chat-stores`).
