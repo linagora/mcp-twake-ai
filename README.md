@@ -235,12 +235,14 @@ Typed by you in a terminal, a write is approved without a question (`--i` asks f
 
 ### MCP clients that speak only HTTP: `gateway`
 
-Some MCP clients cannot start a process and reach their servers over HTTP only. The gateway offers them the Twake.ai services on `127.0.0.1`, one address per service, read-only: only the tools a server marks as reading (`readOnlyHint`) are listed and run. For Twake Chat, the gateway is one more agent, `gateway`, with a device of its own: `gateway install` signs it in once, as `login --chat --agent gateway` does, and the gateway joins that agent's shared Chat server at the first request that needs it, then lets it go after 10 minutes without a call (an mcp-twake-chat older than 0.7.0 runs as its child, as `run chat` starts it).
+Some MCP clients cannot start a process and reach their servers over HTTP only. The gateway offers them the Twake.ai services on `127.0.0.1`, read-only: only the tools a server marks as reading (`readOnlyHint`) are listed and run. For Twake Chat, the gateway is one more agent, `gateway`, with a device of its own: `gateway install` signs it in once, as `login --chat --agent gateway` does, and the gateway joins that agent's shared Chat server at the first request that needs it, then lets it go after 10 minutes without a call (an mcp-twake-chat older than 0.7.0 runs as its child, as `run chat` starts it).
 
 ```sh
-mcp-twake-ai gateway install      # now and at each login: http://127.0.0.1:8790/mail, /dav, /chat, /project…
+mcp-twake-ai gateway install      # now and at each login: http://127.0.0.1:8790/mcp
 mcp-twake-ai gateway allow cedar --services mail,dav,project
 ```
+
+One address, `/mcp`, serves every service the client may use: one server to add, one sign-in. Its tools are named after their service, `mail_search_emails` or `chat_get_unread`. The gateway starts each server once to learn its tools, then lists them from memory: a server left idle stays stopped until a call needs it. When the servers were updated meanwhile, their new tools are listed from the next call to their service, or once the gateway has started again. A service that cannot be reached, or that takes more than 15 s to start, does not hold the others back: its tools are missing from the list until it answers, and the journal says why. Each service also has an address of its own, where its tools keep their names: `/mail`, `/dav`, `/drive`, `/chat`, `/space`, `/project`.
 
 `gateway install` makes the gateway a service of your account, without administrator rights: a LaunchAgent on macOS, a unit of `systemd --user` on Linux, a value of your Run key on Windows. At each login it starts a supervisor, which starts the gateway again after a crash (after 1 s, then twice as long each time, up to a minute). `gateway stop` stops it until the next login or `gateway start`, and `gateway uninstall` removes the service. The supervisor and the gateway write to `~/.local/state/twake-ai/gateway.log` (on Linux: `journalctl --user -u mcp-twake-ai-gateway`). On Windows, a console opens for a moment at login, while `gateway start` starts the supervisor without a window; the Run key carries no environment, so set `TWAKE_AI_HOME` for your account (`setx`) if you use it. Without the service, `gateway serve` runs the gateway in your terminal.
 

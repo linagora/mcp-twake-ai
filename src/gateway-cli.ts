@@ -12,6 +12,7 @@ import {
   allowGatewayClient,
   checkClientId,
   DEFAULT_GATEWAY_PORT,
+  EVERY_SERVICE,
   GATEWAY_AGENT,
   GATEWAY_AUDIENCE,
   gatewayAnswers,
@@ -219,7 +220,8 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       const given = services(values.services as string | undefined);
       const at = port(values.port, await knownPort(d.paths));
       await allowGatewayClient(d.paths, checkClientId(clientId), given);
-      d.stdout(`${clientId} may use ${given.join(', ')} through the gateway:\n${given.map((s) => `  http://127.0.0.1:${at}/${s}\n`).join('')}`);
+      const address = (path: string) => `  http://127.0.0.1:${at}/${path}\n`;
+      d.stdout(`${clientId} may use ${given.join(', ')} through the gateway, all at one address:\n${address(EVERY_SERVICE)}or each at its own:\n${given.map(address).join('')}`);
       d.stderr(`Its tokens must carry the audience ${GATEWAY_AUDIENCE} and the email claim: set both on the client at the identity provider.\n`);
       return 0;
     }
@@ -288,7 +290,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
         await gateway.close();
         throw new TwakeAiError('unavailable', `The gateway cannot write ${gatewayStateFile(d.paths)} (${(error as Error).message}): it does not start, since nothing could stop it.`);
       }
-      d.stderr(`mcp-twake-ai gateway: ${SERVICE_IDS.map((s) => `${gateway.url}/${s}`).join(', ')}\n`);
+      d.stderr(`mcp-twake-ai gateway: ${[EVERY_SERVICE, ...SERVICE_IDS].map((path) => `${gateway.url}/${path}`).join(', ')}\n`);
       await Promise.race([(d.stopped ?? signalled)(), askedToStop]);
       await gateway.close();
       await state.written();

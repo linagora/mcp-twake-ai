@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- The gateway serves every service a client may use at one address, `http://127.0.0.1:8790/mcp`: one server to add to an MCP client and one sign-in, instead of one per service (#49). Its tools are named after their service (`mail_search_emails`, `chat_get_unread`), and `gateway allow` applies to a session that is already open. A service that cannot be reached, or takes more than 15 s to start, leaves the others listed, and a list never starts a server whose tools are known. The address of each service stays as it was, and `gateway allow` prints them all.
+
 ### Fixed
 
 - The gateway tells a client that may not use a service to run a command that keeps the services it has: `gateway allow` replaces them, and the command it gave named the missing one only.

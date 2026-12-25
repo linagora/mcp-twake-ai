@@ -1,11 +1,11 @@
 /**
- * `mcp-twake-ai gateway` (linagora/mcp-twake-ai#49): a Streamable HTTP endpoint per service on 127.0.0.1, read-only,
- * for the MCP clients that cannot start a process. A client comes with an access token from the Twake identity
- * provider: a JWT signed by its keys, for the gateway's audience, of a client the user allowed, for the account
- * mcp-twake-ai is signed in with. The gateway passes no token on: behind it, each server is started as `run` starts
- * it, with the broker's tokens, and Twake Chat is the shared server of the agent `gateway`, joined as `run chat` joins
- * it. Its secrets: the token that stops it through its control route, drawn at start, and, while it uses Twake Chat,
- * the token of that shared server, sent only to a server that proves it holds it.
+ * `mcp-twake-ai gateway` (linagora/mcp-twake-ai#49): Streamable HTTP endpoints on 127.0.0.1, read-only, for the MCP
+ * clients that cannot start a process: one for every service, `/mcp`, and one per service. A client comes with an
+ * access token from the Twake identity provider: a JWT signed by its keys, for the gateway's audience, of a client the
+ * user allowed, for the account mcp-twake-ai is signed in with. The gateway passes no token on: behind it, each server
+ * is started as `run` starts it, with the broker's tokens, and Twake Chat is the shared server of the agent `gateway`,
+ * joined as `run chat` joins it. Its secrets: the token that stops it through its control route, drawn at start, and,
+ * while it uses Twake Chat, the token of that shared server, sent only to a server that proves it holds it.
  */
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -25,11 +25,11 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
-import { isServiceId, type ServiceId } from './broker.js';
+import { isServiceId, SERVICE_IDS, type ServiceId } from './broker.js';
 import { CATALOG } from './catalog.js';
 import type { Endpoint } from './endpoint.js';
 import { TwakeAiError } from './errors.js';
-import { GATEWAY_AUDIENCE, GATEWAY_SCOPES, isClientId, type GatewayClients } from './gateway-clients.js';
+import { EVERY_SERVICE, GATEWAY_AUDIENCE, GATEWAY_SCOPES, isClientId, type GatewayClients } from './gateway-clients.js';
 import { requireSecureUrl } from './http.js';
 import { fetchOidcMetadata } from './oidc.js';
 import { provenFetch } from './proof.js';
@@ -108,6 +108,8 @@ export interface UpstreamCommand {
   env: Record<string, string>;
 }
 
+const notServed = (tool: string) => new McpError(ErrorCode.InvalidParams, `${tool} is not served by the gateway, which only offers the tools that read.`);
+
 /** The shared Twake Chat server, where it listens and the token it takes. */
 export type ChatServer = Endpoint & { token: string };
 
@@ -120,6 +122,8 @@ class Upstream {
   /** counts the connections: only the latest one forgets the client as it closes */
   private generation = 0;
   private tools: Tool[] | undefined;
+  /** the tools it said last, kept once it is let go */
+  private known: Tool[] | undefined;
   private idle: NodeJS.Timeout | undefined;
   /** the requests running now */
   private running = 0;
@@ -220,15 +224,31 @@ class Upstream {
         cursor = page.nextCursor;
       } while (cursor);
       this.tools = all.filter((tool) => tool.annotations?.readOnlyHint === true);
+      this.known = this.tools;
       return this.tools;
     });
   }
 
+  /**
+   * Its tools that read, as it said them last: listing them starts nothing, a call to one of them does. A server that
+   * has not said them yet is asked, and goes on starting when it takes longer than `limitMs`.
+   */
+  async knownTools(limitMs: number): Promise<Tool[]> {
+    if (this.known) return this.known;
+    let limit: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      limit = setTimeout(() => reject(new Error(`${CATALOG[this.service].name} did not list its tools within ${limitMs / 1000} s`)), limitMs);
+    });
+    try {
+      return await Promise.race([this.readTools(), late]);
+    } finally {
+      clearTimeout(limit);
+    }
+  }
+
   /** The gateway checks the name itself: a server is never asked to run a tool it did not list as one that reads. */
   async assertServed(name: string): Promise<void> {
-    if (!(await this.readTools()).some((tool) => tool.name === name)) {
-      throw new McpError(ErrorCode.InvalidParams, `${name} is not served by the gateway, which only offers the tools that read.`);
-    }
+    if (!(await this.readTools()).some((tool) => tool.name === name)) throw notServed(name);
   }
 
   async call(name: string, args: Record<string, unknown> | undefined): Promise<CallToolResult> {
@@ -289,12 +309,27 @@ export interface GatewayOptions {
   control?: { token: string; stop(): void };
   /** a server with no call for this long is stopped (default 10 min) */
   idleMs?: number;
+  /** the list of every service's tools waits this long for each (default 15 s: cedar gives up on a list after 20) */
+  listMs?: number;
+}
+
+/** What a path of the gateway serves: one service, or every service its client may use. */
+type Address = ServiceId | typeof EVERY_SERVICE;
+
+const isAddress = (path: string): path is Address => path === EVERY_SERVICE || isServiceId(path);
+const titleOf = (address: Address): string => (address === EVERY_SERVICE ? 'Twake.ai' : CATALOG[address].name);
+
+/** The service and its tool behind a name asked at an address: at the one of every service, `mail_get_email` is Mail's `get_email`. */
+function toolBehind(address: Address, asked: string): { service: ServiceId; name: string } | undefined {
+  if (address !== EVERY_SERVICE) return { service: address, name: asked };
+  const service = SERVICE_IDS.find((id) => asked.startsWith(`${id}_`));
+  return service && { service, name: asked.slice(service.length + 1) };
 }
 
 interface Session {
   transport: StreamableHTTPServerTransport;
   server: Server;
-  service: ServiceId;
+  address: Address;
   clientId: string;
   last: number;
 }
@@ -335,19 +370,64 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
   const hosts = () => [`127.0.0.1:${port}`, `localhost:${port}`];
   const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) =>
     void res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body));
-  const metadataUrl = (host: string, service: ServiceId) => `http://${host}/.well-known/oauth-protected-resource/${service}`;
-  const challenge = (host: string, service: ServiceId, error?: string) =>
-    `Bearer ${error ? `error="${error}", ` : ''}scope="${GATEWAY_SCOPES.join(' ')}", resource_metadata="${metadataUrl(host, service)}"`;
+  const metadataUrl = (host: string, address: Address) => `http://${host}/.well-known/oauth-protected-resource/${address}`;
+  const challenge = (host: string, address: Address, error?: string) =>
+    `Bearer ${error ? `error="${error}", ` : ''}scope="${GATEWAY_SCOPES.join(' ')}", resource_metadata="${metadataUrl(host, address)}"`;
 
-  const newSession = (service: ServiceId, clientId: string): { server: Server; transport: StreamableHTTPServerTransport } => {
+  /** Read at each request and at each call: `gateway allow` and `remove` apply to a session that is open. */
+  const servicesOf = async (clientId: string): Promise<ServiceId[]> => (await options.clients())[clientId]?.services ?? [];
+  /**
+   * What to tell a client that may not use an address, once the journal has it. What to run names the services the client
+   * has too: `gateway allow` replaces them.
+   */
+  const refuse = (clientId: string, address: Address, has: ServiceId[]): string => {
+    log(`gateway refused ${clientId} for ${address}: not allowed`);
+    return address === EVERY_SERVICE
+      ? `${clientId} may not use the gateway: run \`mcp-twake-ai gateway allow ${clientId}\` for every service, or add \`--services mail,dav\` for some of them`
+      : `${clientId} may not use ${address}: run \`mcp-twake-ai gateway allow ${clientId} --services ${[...has, address].join(',')}\``;
+  };
+
+  /**
+   * The tools of every service the client may use, each named after its service: Chat and Space both have a `get_unread`.
+   * A service that cannot say its tools does not take the others away: the journal says which one is missing, and why.
+   */
+  const everyTool = async (clientId: string): Promise<Tool[]> => {
+    const services = await servicesOf(clientId);
+    const lists = await Promise.allSettled(services.map((service) => upstream(service).knownTools(options.listMs ?? 15_000)));
+    const tools: Tool[] = [];
+    const missing: string[] = [];
+    for (const [i, service] of services.entries()) {
+      const list = lists[i];
+      if (list.status === 'fulfilled') {
+        tools.push(...list.value.map((tool) => ({ ...tool, name: `${service}_${tool.name}` })));
+      } else {
+        const why = (list.reason as Error).message;
+        log(`gateway ${clientId} ${service} → tools not listed: ${why}`);
+        missing.push(`${service}: ${why}`);
+      }
+    }
+    // none at all is a failure: an empty list would only say there is nothing to use
+    if (missing.length > 0 && missing.length === services.length) throw new McpError(ErrorCode.InternalError, missing.join('; '));
+    return tools;
+  };
+
+  const newSession = (address: Address, clientId: string): { server: Server; transport: StreamableHTTPServerTransport } => {
     const server = new Server(
-      { name: `mcp-twake-ai gateway: ${CATALOG[service].name}`, version: options.version },
-      { capabilities: { tools: {} }, instructions: `${CATALOG[service].name}, read-only: the tools that change something are not served here.` },
+      { name: `mcp-twake-ai gateway: ${titleOf(address)}`, version: options.version },
+      { capabilities: { tools: {} }, instructions: `${titleOf(address)}, read-only: the tools that change something are not served here.` },
     );
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await upstream(service).readTools() }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await (address === EVERY_SERVICE ? everyTool(clientId) : upstream(address).readTools()) }));
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const started = Date.now();
-      const name = request.params.name;
+      const asked = request.params.name;
+      const behind = toolBehind(address, asked);
+      if (!behind) {
+        log(`gateway refused ${clientId} for ${asked}: no such tool`);
+        throw new McpError(ErrorCode.InvalidParams, `${asked} is not a tool of this address, where each one is named after its service, as in mail_search_emails.`);
+      }
+      const { service, name } = behind;
+      const allowed = await servicesOf(clientId);
+      if (!allowed.includes(service)) throw new McpError(ErrorCode.InvalidParams, refuse(clientId, service, allowed));
       options.called?.(clientId, service);
       try {
         await upstream(service).assertServed(name);
@@ -369,7 +449,7 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
       sessionIdGenerator: () => randomUUID(),
       enableDnsRebindingProtection: true,
       allowedHosts: hosts(),
-      onsessioninitialized: (id) => void sessions.set(id, { transport, server, service, clientId, last: Date.now() }),
+      onsessioninitialized: (id) => void sessions.set(id, { transport, server, address, clientId, last: Date.now() }),
     });
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
@@ -399,7 +479,7 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
     }
     const meta = /^\/\.well-known\/oauth-protected-resource\/([a-z]+)$/.exec(path);
     if (meta) {
-      if (!isServiceId(meta[1])) return json(res, 404, { error: 'no such service' });
+      if (!isAddress(meta[1])) return json(res, 404, { error: 'no such service' });
       if (req.method !== 'GET') return void res.writeHead(405, { allow: 'GET' }).end();
       // RFC 9728: what the client must bring, and from whom
       return json(res, 200, {
@@ -407,35 +487,33 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
         authorization_servers: [(await options.account()).issuer],
         scopes_supported: GATEWAY_SCOPES,
         bearer_methods_supported: ['header'],
-        resource_name: `${CATALOG[meta[1]].name} (read-only), through mcp-twake-ai`,
+        resource_name: `${titleOf(meta[1])} (read-only), through mcp-twake-ai`,
       });
     }
     const route = /^\/([a-z]+)$/.exec(path);
-    if (!route || !isServiceId(route[1])) return json(res, 404, { error: 'no such service' });
-    const service = route[1];
+    if (!route || !isAddress(route[1])) return json(res, 404, { error: 'no such service' });
+    const address = route[1];
     // RFC 6750: the scheme's case does not matter
     const bearer = /^bearer +(\S+)\s*$/i.exec(String(req.headers.authorization ?? ''));
     if (!bearer) {
-      return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': challenge(host, service) });
+      return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': challenge(host, address) });
     }
     const checked = await checkToken(bearer[1], await options.account(), options.keys);
     if ('refused' in checked) {
-      log(`gateway refused a token for ${service}: ${checked.refused}`);
-      return json(res, 401, { error: 'invalid_token' }, { 'www-authenticate': challenge(host, service, 'invalid_token') });
+      log(`gateway refused a token for ${address}: ${checked.refused}`);
+      return json(res, 401, { error: 'invalid_token' }, { 'www-authenticate': challenge(host, address, 'invalid_token') });
     }
-    const allowed = (await options.clients())[checked.clientId]?.services ?? [];
-    if (!allowed.includes(service)) {
-      log(`gateway refused ${checked.clientId} for ${service}: not allowed`);
-      // what to run names the services the client has too: `gateway allow` replaces them
-      return json(res, 403, { error: `${checked.clientId} may not use ${service}: run \`mcp-twake-ai gateway allow ${checked.clientId} --services ${[...allowed, service].join(',')}\`` });
+    const allowed = await servicesOf(checked.clientId);
+    if (address === EVERY_SERVICE ? allowed.length === 0 : !allowed.includes(address)) {
+      return json(res, 403, { error: refuse(checked.clientId, address, allowed) });
     }
     const sid = req.headers['mcp-session-id'];
     const sessionId = Array.isArray(sid) ? sid[0] : sid;
     try {
       if (sessionId) {
         const session = sessions.get(sessionId);
-        // a session is its client's: another client's token does not open it, nor does another service
-        if (!session || session.clientId !== checked.clientId || session.service !== service) {
+        // a session is its client's: another client's token does not open it, nor does another address
+        if (!session || session.clientId !== checked.clientId || session.address !== address) {
           return json(res, 404, { jsonrpc: '2.0', error: { code: -32001, message: 'Session not found: initialize again' }, id: null });
         }
         session.last = Date.now();
@@ -448,7 +526,7 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
       if (!isInitializeRequest(body)) {
         return json(res, 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Initialize first: the gateway serves sessions only' }, id: null });
       }
-      const { server, transport } = newSession(service, checked.clientId);
+      const { server, transport } = newSession(address, checked.clientId);
       await server.connect(transport);
       await transport.handleRequest(req, res, body);
     } catch (error) {

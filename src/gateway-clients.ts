@@ -13,6 +13,8 @@ import type { AppPaths } from './paths.js';
 /** The audience a client's tokens carry for the gateway: an "additional audience" of its client at the identity provider. */
 export const GATEWAY_AUDIENCE = 'twake-ai-gateway';
 export const DEFAULT_GATEWAY_PORT = 8790;
+/** The path that serves every service a client may use, at one address; each service also has its own, named after it. */
+export const EVERY_SERVICE = 'mcp';
 /** The scopes a client asks for: the email claim tells the gateway whose token it is. */
 export const GATEWAY_SCOPES = ['openid', 'email'];
 /** The agent the gateway is to Twake Chat: its own device, signed in with `login --chat --agent gateway`. */
