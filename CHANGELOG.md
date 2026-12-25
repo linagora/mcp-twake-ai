@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- The gateway tells a client that may not use a service to run a command that keeps the services it has: `gateway allow` replaces them, and the command it gave named the missing one only.
+
 ## [0.8.0] - 2026-12-19
 
 ### Changed

@@ -205,7 +205,11 @@ describe('the gateway', () => {
 
   it('refuses a client that is not allowed, and a service its client was not given', { timeout: 30_000 }, async () => {
     const g = await gateway({ cedar: { services: ['dav'] } });
-    expect((await raw(`${g.url}/mail`, { authorization: `Bearer ${await g.sign()}` })).status).toBe(403);
+    const refused = await raw(`${g.url}/mail`, { authorization: `Bearer ${await g.sign()}` });
+    expect(refused.status).toBe(403);
+    // what to run keeps the services it has: `gateway allow` replaces them
+    expect(JSON.parse(refused.body)).toEqual({ error: 'cedar may not use mail: run `mcp-twake-ai gateway allow cedar --services dav,mail`' });
+    expect(g.lines).toContain('gateway refused cedar for mail: not allowed');
     expect((await raw(`${g.url}/mail`, { authorization: `Bearer ${await g.sign({ client_id: 'stranger' })}` })).status).toBe(403);
   });
 

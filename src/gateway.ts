@@ -423,10 +423,11 @@ export async function startGateway(options: GatewayOptions): Promise<{ url: stri
       log(`gateway refused a token for ${service}: ${checked.refused}`);
       return json(res, 401, { error: 'invalid_token' }, { 'www-authenticate': challenge(host, service, 'invalid_token') });
     }
-    const allowed = (await options.clients())[checked.clientId];
-    if (!allowed?.services.includes(service)) {
+    const allowed = (await options.clients())[checked.clientId]?.services ?? [];
+    if (!allowed.includes(service)) {
       log(`gateway refused ${checked.clientId} for ${service}: not allowed`);
-      return json(res, 403, { error: `${checked.clientId} may not use ${service}: run \`mcp-twake-ai gateway allow ${checked.clientId} --services ${service}\`` });
+      // what to run names the services the client has too: `gateway allow` replaces them
+      return json(res, 403, { error: `${checked.clientId} may not use ${service}: run \`mcp-twake-ai gateway allow ${checked.clientId} --services ${[...allowed, service].join(',')}\`` });
     }
     const sid = req.headers['mcp-session-id'];
     const sessionId = Array.isArray(sid) ? sid[0] : sid;
