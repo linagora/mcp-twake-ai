@@ -66,7 +66,7 @@ describe('ensureInstalled', () => {
     await installFakeMcp(paths, 'mail');
     await installFakeMcp(paths, 'dav', undefined, '4.0.0');
     const npm = fakeNpm(paths);
-    expect(await ensureInstalled(paths, ['mail', 'dav'], { run: npm, print: () => undefined })).toEqual(['mcp-twake-dav@5.2.0']);
+    expect(await ensureInstalled(paths, ['mail', 'dav'], { run: npm, print: () => undefined })).toEqual(['mcp-twake-dav@5.2.1']);
     expect(await ensureInstalled(paths, ['mail', 'dav'], { run: npm, print: () => undefined })).toEqual([]);
     expect(npm.calls).toHaveLength(1);
   });
