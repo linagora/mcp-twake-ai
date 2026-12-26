@@ -34,6 +34,9 @@ export function vscodeConfig(p: Place): string {
   return path.join(base, 'User', 'mcp.json');
 }
 
+/** The settings of Cedar's app, for macOS and Windows: they hold its secrets, mcp-twake-ai neither reads nor writes them. */
+export const cedarConfig = (p: Place) => pathOf(p).join(appConfigDir(p, 'io.github.hanneshapke.cedar'), 'config.json');
+
 export async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();

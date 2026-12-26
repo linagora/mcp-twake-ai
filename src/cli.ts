@@ -38,10 +38,21 @@ import { packageVersion } from './version.js';
 import { join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { userInfo } from 'node:os';
 import { cliSettingsFile, delegateCall, forgetUnattended, readCliSettings, UNATTENDED_NAME, writeCliSettings } from './cli-call.js';
-import { t } from './i18n.js';
-import { GATEWAY_USAGE, gatewayCommand } from './gateway-cli.js';
-import { DEFAULT_GATEWAY_PORT, GATEWAY_AGENT, gatewayAnswers, gatewayStateFile, loadGatewayClients, readGatewayState, type GatewayClients } from './gateway-clients.js';
+import { t, type Lang } from './i18n.js';
+import { GATEWAY_USAGE, gatewayCommand, knownPort, type GatewayCliDeps } from './gateway-cli.js';
+import {
+  allowGatewayClient,
+  DEFAULT_GATEWAY_PORT,
+  EVERY_SERVICE,
+  GATEWAY_AGENT,
+  gatewayAnswers,
+  gatewayStateFile,
+  loadGatewayClients,
+  readGatewayState,
+  type GatewayClients,
+} from './gateway-clients.js';
 import { detachProcess, serviceInstalled, uninstallService, type ServicePlace } from './gateway-service.js';
+import { cedarCheck, cedarDetected, cedarPlan, cedarSettings, suggestedCedarClient } from './cedar.js';
 import { runFile, type FileRunner } from './run-file.js';
 
 export interface Io {
@@ -244,29 +255,34 @@ async function dispatch(command: string | undefined, args: string[], io: Io, dep
     case 'allow-unattended':
       return await allowUnattendedCommand(args, io, deps);
     case 'gateway':
-      return await gatewayCommand(args, {
-        paths: deps.paths,
-        env: deps.env,
-        platform: deps.platform,
-        home: deps.home,
-        fetch: deps.fetch,
-        nodePath: deps.nodePath,
-        nodeArgs: deps.nodeArgs ?? [],
-        cliPath: deps.cliPath,
-        // run from npx's cache, which npm may empty: the service runs the copy installed into the prefix
-        serviceCli: async () => (isNpxCache(deps.cliPath) ? selfInstall(deps.paths, packageVersion(), deps.runInstall) : deps.cliPath),
-        ...serviceTools(deps),
-        version: packageVersion(),
-        context: (config) => catalogContext(config, deps),
-        broker: async (config) => ({ paths: deps.paths, config, vault: await openVault(config.vault, deps.paths), http: { fetch: deps.fetch, now: deps.now, sleep: deps.sleep }, now: deps.now }),
-        connectChat: async (agent) => void (await connectService({ chat: true, agent }, io, deps)),
-        stdout: (text) => io.stdout(text),
-        stderr: (text) => io.stderr(text),
-      });
+      return await gatewayCommand(args, gatewayDeps(io, deps));
     default:
       io.stderr(USAGE);
       return 2;
   }
+}
+
+/** What `gateway` needs: from the command itself, or from the guided setup, which installs it for Cedar. */
+function gatewayDeps(io: Io, deps: CliDeps): GatewayCliDeps {
+  return {
+    paths: deps.paths,
+    env: deps.env,
+    platform: deps.platform,
+    home: deps.home,
+    fetch: deps.fetch,
+    nodePath: deps.nodePath,
+    nodeArgs: deps.nodeArgs ?? [],
+    cliPath: deps.cliPath,
+    // run from npx's cache, which npm may empty: the service runs the copy installed into the prefix
+    serviceCli: async () => (isNpxCache(deps.cliPath) ? selfInstall(deps.paths, packageVersion(), deps.runInstall) : deps.cliPath),
+    ...serviceTools(deps),
+    version: packageVersion(),
+    context: (config) => catalogContext(config, deps),
+    broker: async (config) => ({ paths: deps.paths, config, vault: await openVault(config.vault, deps.paths), http: { fetch: deps.fetch, now: deps.now, sleep: deps.sleep }, now: deps.now }),
+    connectChat: async (agent) => void (await connectService({ chat: true, agent }, io, deps)),
+    stdout: (text) => io.stdout(text),
+    stderr: (text) => io.stderr(text),
+  };
 }
 
 async function loginCommand(args: string[], io: Io, d: CliDeps): Promise<number> {
@@ -479,6 +495,14 @@ function servicePlace(d: CliDeps): ServicePlace {
   return { platform: d.platform, env: d.env, home: d.home, paths: d.paths, run, uid, fetch: d.fetch };
 }
 
+/** The guided setup speaks English; French only when asked for (the servers still follow the system's language). */
+const setupLang = (d: CliDeps): Lang => (d.env.TWAKE_AI_LANGUAGE === 'fr' ? 'fr' : 'en');
+
+/** The one address of the gateway for every service (gateway-clients.ts), on the port it has here. */
+async function gatewayAddress(d: CliDeps): Promise<string> {
+  return `http://127.0.0.1:${await knownPort(d.paths)}/${EVERY_SERVICE}`;
+}
+
 /** The command agents and token commands run: under npx, the copy installed in the prefix, never npx's cache (spec §5.3). */
 function agentCliPath(d: CliDeps): string {
   return isNpxCache(d.cliPath) ? selfInstalledCli(d.paths) : d.cliPath;
@@ -512,6 +536,8 @@ function printPlan(io: Io, adapter: AgentAdapter, actions: EntryAction[], consen
 /** setup --agents …: writes the Twake.ai servers into the agents (spec §8, non-interactive; §10). */
 interface SetupRequest {
   agents: AgentId[];
+  /** Cedar too, which signs in with this client id: it gets the services from the gateway */
+  cedarClient?: string;
   /** undefined: the services found for the account */
   services?: ServiceId[];
   apply: boolean;
@@ -567,6 +593,10 @@ async function setupCommand(args: string[], io: Io, d: CliDeps): Promise<number>
   }
   const names = values.agents === 'detected' ? detected : [...new Set(values.agents.split(',').map((name) => name.trim()))];
   for (const name of names) {
+    // no file to write for it, and nobody to ask its client id
+    if (name === 'cedar') {
+      throw new TwakeAiError('usage', `Cedar gets the Twake.ai services from the gateway: run \`mcp-twake-ai setup\` in a terminal, and choose it there.\n\n${USAGE}`);
+    }
     if (!isAgentId(name)) throw new TwakeAiError('usage', `"${name}" is not an agent mcp-twake-ai configures (${AGENT_IDS.join(', ')}): for any other one, use export.\n\n${USAGE}`);
   }
   if (names.length === 0) throw new TwakeAiError('usage', `No agent was found on this computer: name them with --agents.\n\n${USAGE}`);
@@ -625,7 +655,11 @@ async function storeExtraEnv(change: EnvOptionChange, apply: boolean, d: CliDeps
 }
 
 /** Plans, and with apply connects, installs and writes, the agents of a setup; shared by both setups. */
-async function runSetup(request: SetupRequest, io: Io, d: CliDeps): Promise<{ code: number; conflicts: { agent: AgentId; action: EntryAction }[]; written: AgentId[] }> {
+async function runSetup(
+  request: SetupRequest,
+  io: Io,
+  d: CliDeps,
+): Promise<{ code: number; conflicts: { agent: AgentId; action: EntryAction }[]; written: AgentId[]; /** Cedar may use the gateway now */ cedarAllowed: boolean }> {
   const config = await loadConfig(d.paths);
   if (!config) throw new TwakeAiError('login_required', 'Sign in first: run `mcp-twake-ai login --email <address>`.');
   const chosen = request.services ?? defaultServices(config);
@@ -636,9 +670,13 @@ async function runSetup(request: SetupRequest, io: Io, d: CliDeps): Promise<{ co
   const cliPath = agentCliPath(d);
   const ctx = catalogContext(config, d);
   // what needs no new connection is checked before anything changes
-  for (const agent of names) for (const service of chosen) if (service !== 'drive' && service !== 'chat') serviceEnv(service, agent, ctx);
+  const { cedarClient } = request;
+  for (const agent of cedarClient === undefined ? names : [...names, GATEWAY_AGENT]) {
+    for (const service of chosen) if (service !== 'drive' && service !== 'chat') serviceEnv(service, agent, ctx);
+  }
   const env: Record<string, string> = d.env.TWAKE_AI_HOME ? { TWAKE_AI_HOME: d.env.TWAKE_AI_HOME } : {};
   let failed = false;
+  let cedarAllowed = false;
   const plans: { adapter: AgentAdapter; owned: Record<string, string>; actions: EntryAction[] }[] = [];
   for (const agent of names) {
     const adapter = adapters[agent];
@@ -659,18 +697,21 @@ async function runSetup(request: SetupRequest, io: Io, d: CliDeps): Promise<{ co
       io.stdout(`${adapter.label}: ${describeError(error)}\n`);
     }
   }
+  if (cedarClient !== undefined) io.stdout(await cedarPlan(setupLang(d), cedarClient, chosen, await gatewayAddress(d), servicePlace(d)));
   const driveFirst = chosen.includes('drive') && !config.drive;
-  const chatFor = chosen.includes('chat') ? plans.map((plan) => plan.adapter.id).filter((agent) => !config.chat?.[agent]) : [];
+  const needsChat = (agent: string) => chosen.includes('chat') && !config.chat?.[agent];
+  const chatFor = plans.map((plan) => plan.adapter.id).filter(needsChat);
+  const chatDevices = cedarClient !== undefined && needsChat(GATEWAY_AGENT) ? [...chatFor, GATEWAY_AGENT] : chatFor;
   if (driveFirst) io.stdout('Twake Drive is connected first, in the browser.\n');
-  if (chatFor.length > 0) io.stdout(`Twake Chat gets a device for: ${chatFor.join(', ')}.\n`);
+  if (chatDevices.length > 0) io.stdout(`Twake Chat gets a device for: ${chatDevices.join(', ')}.\n`);
   const conflicts = plans.flatMap((plan) => plan.actions.filter(needsConsent).map((action) => ({ agent: plan.adapter.id, action })));
   const written: AgentId[] = [];
-  const result = (code: number) => ({ code, conflicts, written });
+  const result = (code: number) => ({ code, conflicts, written, cedarAllowed });
   if (!request.apply) {
     if (!request.quiet && plans.length > 0) io.stdout('Nothing was changed: run the same command with --yes to apply it.\n');
     return result(failed ? 1 : 0);
   }
-  if (plans.length === 0) return result(failed ? 1 : 0);
+  if (plans.length === 0 && cedarClient === undefined) return result(failed ? 1 : 0);
   if (driveFirst) await connectService({ drive: true, 'no-browser': request.noBrowser }, io, d);
   for (const agent of chatFor) await connectService({ chat: true, agent, 'no-browser': request.noBrowser }, io, d);
   if (fromNpx) await selfInstall(d.paths, packageVersion(), d.runInstall);
@@ -698,7 +739,31 @@ async function runSetup(request: SetupRequest, io: Io, d: CliDeps): Promise<{ co
       io.stdout(`  left as they are: ${result.skipped.map((action) => action.name).join(', ')}${request.quiet ? '' : ' (add --force to change them)'}\n`);
     }
   }
-  if (fromNpx && written.length > 0) {
+  if (cedarClient !== undefined) {
+    // the gateway's own Twake Chat device, which `gateway install` connects last: only when Chat was chosen, and the other
+    // services do without it
+    const connectChat = async (agent: string) => {
+      if (!chosen.includes('chat')) return;
+      try {
+        await connectService({ chat: true, agent, 'no-browser': request.noBrowser }, io, d);
+      } catch (error) {
+        failed = true;
+        io.stdout(`Cedar: no Twake Chat until you run \`mcp-twake-ai login --chat --agent ${agent}\`: ${describeError(error)}\n`);
+      }
+    };
+    try {
+      // allowed before the gateway starts: it then has a client, and what stops its service here leaves it to `gateway serve`
+      await allowGatewayClient(d.paths, cedarClient, chosen);
+      cedarAllowed = true;
+      await gatewayCommand(['install'], { ...gatewayDeps(io, d), connectChat });
+      // it waited for the gateway, and said so when there was no answer
+      if (!(await gatewayAnswers(new URL(await gatewayAddress(d)).origin, d.fetch))) failed = true;
+    } catch (error) {
+      failed = true;
+      io.stdout(`Cedar: ${describeError(error)}\n`);
+    }
+  }
+  if (fromNpx && (written.length > 0 || cedarAllowed)) {
     // a convenience: its failure never fails the setup
     try {
       const shortcut = await writeShortcut({ platform: d.platform, env: d.env, home: d.home }, d.nodePath, cliPath);
@@ -987,9 +1052,9 @@ function wizardKit(io: Io, d: CliDeps, options: { noBrowser?: boolean } = {}): W
     };
     return captured;
   };
+  const lang = setupLang(d);
   return {
-    // setup speaks English; French only when asked for (the servers still follow the system's language)
-    lang: d.env.TWAKE_AI_LANGUAGE === 'fr' ? 'fr' : 'en',
+    lang,
     banner: () => renderBanner({ version: packageVersion(), color: wantsColor(d.env, Boolean(process.stdout.isTTY)) }),
     session: async () => {
       const config = await currentSession(d);
@@ -1011,6 +1076,7 @@ function wizardKit(io: Io, d: CliDeps, options: { noBrowser?: boolean } = {}): W
       const detected = new Set(await detectAgents(adapters));
       return AGENT_IDS.map((id) => ({ id, label: adapters[id].label, detected: detected.has(id), elicitation: adapters[id].capabilities.elicitation }));
     },
+    cedar: async () => ({ detected: await cedarDetected(d), clientId: await suggestedCedarClient(d.paths) }),
     services: async () => {
       const config = await loadConfig(d.paths);
       const preselected = new Set<ServiceId>(config ? defaultServices(config) : []);
@@ -1024,9 +1090,9 @@ function wizardKit(io: Io, d: CliDeps, options: { noBrowser?: boolean } = {}): W
       if (config?.environment.cozy.instance) preselected.add('drive');
       return available.map((id) => ({ id, label: SERVICE_LABELS[id], preselected: preselected.has(id) }));
     },
-    plan: async (agents, services) => {
+    plan: async (agents, services, cedarClient) => {
       const out = capture();
-      const planned = await runSetup({ agents, services, apply: false, consent: () => false, quiet: true }, out, d);
+      const planned = await runSetup({ agents, cedarClient, services, apply: false, consent: () => false, quiet: true }, out, d);
       const adapters = await adaptersOf();
       const conflicts = planned.conflicts.map(({ agent, action }) => ({
         agent,
@@ -1037,13 +1103,18 @@ function wizardKit(io: Io, d: CliDeps, options: { noBrowser?: boolean } = {}): W
       }));
       return { text: out.text.trimEnd(), conflicts };
     },
-    apply: async (agents, services, accepted) => {
+    apply: async (agents, services, accepted, cedarClient) => {
       const consent = (agent: AgentId, action: EntryAction) => accepted.has(`${agent}/${action.name}`);
-      const applied = await runSetup({ agents, services, apply: true, consent, noBrowser: options.noBrowser, quiet: true }, io, d);
+      const applied = await runSetup({ agents, cedarClient, services, apply: true, consent, noBrowser: options.noBrowser, quiet: true }, io, d);
       const adapters = await adaptersOf();
-      return { code: applied.code, reload: applied.written.map((agent) => `${adapters[agent].label}: ${adapters[agent].capabilities.reload}`) };
+      const reload = applied.written.map((agent) => `${adapters[agent].label}: ${adapters[agent].capabilities.reload}`);
+      const config = await loadConfig(d.paths);
+      if (applied.cedarAllowed && cedarClient !== undefined && config) {
+        reload.push(await cedarSettings(lang, { url: await gatewayAddress(d), clientId: cedarClient, issuer: config.environment.oidc.issuer }, d));
+      }
+      return { code: applied.code, reload };
     },
-    check: async (agents) => {
+    check: async (agents, cedarClient) => {
       const config = await loadConfig(d.paths);
       const adapters = await adaptersOf();
       const lines: { ok: boolean; line: string }[] = [];
@@ -1061,6 +1132,7 @@ function wizardKit(io: Io, d: CliDeps, options: { noBrowser?: boolean } = {}): W
           lines.push({ ok: started.ok, line: `${started.ok ? '✓' : '✗'} ${adapter.label} · ${state.name} ${started.ok ? `starts, ${started.detail}` : started.detail}` });
         }
       }
+      if (cedarClient !== undefined) lines.push(await cedarCheck(lang, await gatewayAddress(d), d.fetch));
       return lines;
     },
     revoke: async () => {

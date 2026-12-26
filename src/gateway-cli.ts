@@ -99,7 +99,7 @@ function port(value: unknown, fallback: number): number {
 }
 
 /** The port the gateway last listened on here, else the default: a gateway installed on another port keeps it. */
-async function knownPort(paths: AppPaths): Promise<number> {
+export async function knownPort(paths: AppPaths): Promise<number> {
   return (await readGatewayState(paths))?.port ?? DEFAULT_GATEWAY_PORT;
 }
 

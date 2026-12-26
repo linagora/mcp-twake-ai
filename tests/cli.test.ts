@@ -3,7 +3,7 @@ import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PassThrough, Readable } from 'node:stream';
 import { main, readLineFrom, type CliDeps, type Io } from '../src/cli.js';
 import { writePrivateFile } from '../src/files.js';
@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path';
 import { readText } from '../src/agents/config-file.js';
 import { journalFile } from '../src/journal.js';
 import { scriptedPrompter } from './helpers/scripted-prompter.js';
-import { cursorConfig, vscodeConfig } from '../src/agents/locations.js';
+import { cedarConfig, cursorConfig, vscodeConfig } from '../src/agents/locations.js';
 import { allowGatewayClient, gatewayFile, gatewayStateFile, gatewayStopFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
 import { startGateway } from '../src/gateway.js';
 import { createLocalJWKSet } from 'jose';
@@ -1087,6 +1087,189 @@ describe('main: gateway', () => {
     await (await openVault(config.vault, deps.paths)).set(matrixKey('gateway', 'access_token'), 'syt-gateway');
     return { deps, ran, detached, gateway };
   }
+
+  /**
+   * The guided setup on such a computer, for an account with Twake Mail, Twake Calendar and Twake Chat, which the gateway
+   * is not signed in to yet, and with Cedar's app where it has one.
+   */
+  async function guidedWithCedar(platform: NodeJS.Platform) {
+    const { deps, ran } = await serviceDesktop(platform);
+    const config = (await loadConfig(deps.paths))!;
+    const services = { mail: { url: 'https://jmap.example.com/jmap/session', source: 'discovered' }, dav: { url: 'https://dav.example.com/', source: 'discovered' } } as const;
+    await saveConfig(deps.paths, { ...config, chat: {}, environment: { ...config.environment, services } });
+    const npm = fakeNpm(deps.paths);
+    deps.runInstall = npm;
+    const cedar = cedarConfig({ platform, env: deps.env, home: deps.home });
+    // its app is for macOS and Windows: on Linux, Cedar runs as a server
+    if (platform !== 'linux') {
+      await mkdir(dirname(cedar), { recursive: true });
+      await writeFile(cedar, '{"cedar_env":{},"secrets":{"cedar_api_key":"k"}}');
+    }
+    deps.interactive = true;
+    const setup = async (answers: unknown[], io = captureIo()) => {
+      const prompter = scriptedPrompter(answers);
+      deps.prompter = prompter;
+      return { code: await main(['setup'], io, deps), io, prompter, shown: prompter.shown.join('\n') };
+    };
+    return { deps, ran, npm, cedar, setup };
+  }
+
+  it('sets up Cedar from the guided setup: its client allowed, the gateway started, and what to enter in Cedar', async () => {
+    const { deps, ran, npm, cedar, setup } = await guidedWithCedar('darwin');
+    const { code, io, prompter, shown } = await setup([true, ['cedar'], ['mail', 'dav'], 'twake-cedar-mcp', true]);
+    expect(code).toBe(0);
+    expect(prompter.suggested['Which agents should get the Twake.ai servers?']).toEqual(['cedar']);
+    expect(await loadGatewayClients(deps.paths)).toEqual({ 'twake-cedar-mcp': { services: ['mail', 'dav'] } });
+    expect(ran.at(-1)).toMatch(/^launchctl bootstrap gui\/\d+ .*ai\.twake\.mcp-twake-ai\.gateway\.plist$/);
+    // the gateway starts the servers of the private prefix: they are installed as for any agent
+    expect(npm.calls.map((args) => args.at(-1)!.split('@')[0])).toEqual(['mcp-twake-mail', 'mcp-twake-dav']);
+    expect(shown).toContain('Cedar (http://127.0.0.1:8790/mcp)\n  + gateway          starts now, then at each login\n  + twake-cedar-mcp  may read mail, dav');
+    expect(shown).toContain('✓ Cedar · the gateway answers at http://127.0.0.1:8790/mcp');
+    // what to enter in Cedar, and what the gateway wants of its client's tokens
+    const finish = prompter.shown.find((note) => note.startsWith('To finish'));
+    for (const value of ['http://127.0.0.1:8790/mcp', 'twake-cedar-mcp', idp.url, 'MCP_ALLOW_PRIVATE', cedar, 'redirect URI', 'twake-ai-gateway', 'email']) expect(finish).toContain(value);
+    // Chat was not chosen: nothing is asked of it
+    expect(io.out).not.toContain('Twake Chat');
+    // Cedar's own settings hold its secrets: they are the user's to change
+    expect(await readFile(cedar, 'utf8')).toBe('{"cedar_env":{},"secrets":{"cedar_api_key":"k"}}');
+  });
+
+  it('shows what Cedar gets before anything is done, and changes nothing when the user gives up', async () => {
+    const { deps, ran, npm, setup } = await guidedWithCedar('darwin');
+    await allowGatewayClient(deps.paths, 'other', ['mail']);
+    await allowGatewayClient(deps.paths, 'acme-cedar', ['mail']);
+    const first = await setup([true, ['cedar'], ['mail', 'dav'], 'acme-cedar', false]);
+    expect(first.code).toBe(1);
+    // the client it was allowed with before is the one suggested
+    expect(first.prompter.suggested[first.prompter.asked[3]!]).toBe('acme-cedar');
+    expect(first.shown).toContain('Cedar (http://127.0.0.1:8790/mcp)\n  + gateway          starts now, then at each login\n  ~ acme-cedar       may read mail, dav, instead of mail\n');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ other: { services: ['mail'] }, 'acme-cedar': { services: ['mail'] } });
+    expect([ran, npm.calls]).toEqual([[], []]);
+    expect((await setup([true, ['cedar'], ['mail', 'dav'], 'acme-cedar', true])).code).toBe(0);
+    const again = await setup([true, ['cedar'], ['mail', 'dav'], 'acme-cedar', false]);
+    expect(again.shown).toContain('Cedar (http://127.0.0.1:8790/mcp)\n  ~ gateway          starts again, from this version\n  = acme-cedar       may already read mail, dav\n');
+  });
+
+  it('connects Twake Chat for the gateway when Cedar gets Chat, and says so first', async () => {
+    const synapse = await startFakeSynapse();
+    try {
+      const { deps, setup } = await guidedWithCedar('darwin');
+      const config = (await loadConfig(deps.paths))!;
+      await saveConfig(deps.paths, { ...config, environment: { ...config.environment, matrix: { homeserver: synapse.url } } });
+      const io = captureIo();
+      // the address the browser comes back to, pasted
+      deps.readLine = async () => {
+        const url = /(http:\/\/127\.0\.0\.1:\d+\/_matrix\S+)/.exec(io.out)?.[1] ?? '';
+        return (await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '';
+      };
+      const { code, shown } = await setup([true, ['cedar'], ['mail', 'chat'], 'twake-cedar-mcp', true], io);
+      expect(code).toBe(0);
+      expect(shown).toContain('Twake Chat gets a device for: gateway.');
+      expect(io.out.match(/Twake Chat connected for \S+ as/g)).toEqual(['Twake Chat connected for gateway as']);
+      expect(await loadGatewayClients(deps.paths)).toEqual({ 'twake-cedar-mcp': { services: ['mail', 'chat'] } });
+    } finally {
+      await synapse.close();
+    }
+  });
+
+  it('under npx, starts the gateway from the copy installed in the prefix, and leaves the mcp-twake-ai command', async () => {
+    const { deps, npm, setup } = await guidedWithCedar('darwin');
+    deps.cliPath = join(deps.home, '.npm', '_npx', 'abc', 'node_modules', 'mcp-twake-ai', 'build', 'bin.js');
+    const { code, io } = await setup([true, ['cedar'], ['mail'], 'twake-cedar-mcp', true]);
+    expect(code).toBe(0);
+    const service = await readFile(join(deps.home, 'Library', 'LaunchAgents', 'ai.twake.mcp-twake-ai.gateway.plist'), 'utf8');
+    expect(service).toContain(`<string>${join(serverDir(deps.paths, 'mcp-twake-ai'), 'node_modules', 'mcp-twake-ai', 'build', 'bin.js')}</string>`);
+    expect(npm.calls.map((args) => args.at(-1)!.split('@')[0])).toEqual(['mcp-twake-ai', 'mcp-twake-mail']);
+    expect(io.out).toContain(`The mcp-twake-ai command is in ${shortcutPath({ platform: 'darwin', env: deps.env, home: deps.home })}.`);
+  });
+
+  it('keeps what it did for the agents when the gateway cannot start for Cedar, and says how to start it', async () => {
+    const { deps, setup } = await guidedWithCedar('linux');
+    await mkdir(join(deps.home, '.cursor'), { recursive: true });
+    const manager = deps.serviceRunner!;
+    deps.serviceRunner = async (file, args) => {
+      if (args.includes('daemon-reload')) throw new Error('Failed to connect to bus');
+      return manager(file, args);
+    };
+    const { code, io, prompter, shown } = await setup([true, ['cursor', 'cedar'], ['mail'], 'twake-cedar-mcp', true]);
+    expect(code).toBe(1);
+    // its app is not on this computer: Cedar is offered all the same, and nothing is said of the app
+    expect(prompter.suggested['Which agents should get the Twake.ai servers?']).toEqual(['cursor']);
+    expect(shown).not.toContain('config.json');
+    expect(io.out).toContain('Cursor: done');
+    expect(io.out).toContain('Cedar: systemd --user does not answer here (Failed to connect to bus): start `mcp-twake-ai gateway serve` with your session instead.\n');
+    // allowed already, and told what to enter: the gateway only has to start
+    expect(await loadGatewayClients(deps.paths)).toEqual({ 'twake-cedar-mcp': { services: ['mail'] } });
+    expect(shown).toContain('✗ Cedar · the gateway does not answer at http://127.0.0.1:8790/mcp (mcp-twake-ai gateway start starts it)');
+    expect(shown).toContain('Client ID: twake-cedar-mcp');
+  });
+
+  it('keeps what it did when the gateway cannot sign in to Twake Chat, which leaves Cedar its other services', async () => {
+    const { deps, setup } = await guidedWithCedar('darwin');
+    await mkdir(join(deps.home, '.cursor'), { recursive: true });
+    const config = (await loadConfig(deps.paths))!;
+    // Cursor has its device already, and the homeserver no longer answers
+    const chat = { cursor: { userId: '@alice:example.com', deviceId: 'CURSORDEVICE' } };
+    await saveConfig(deps.paths, { ...config, chat, environment: { ...config.environment, matrix: { homeserver: 'http://127.0.0.1:1' } } });
+    const { code, io, shown } = await setup([true, ['cursor', 'cedar'], ['mail', 'chat'], 'twake-cedar-mcp', true]);
+    expect(code).toBe(1);
+    expect(io.out).toContain('Cursor: done');
+    expect(io.out).toMatch(/^Cedar: no Twake Chat until you run `mcp-twake-ai login --chat --agent gateway`: Cannot reach /m);
+    expect(await loadGatewayClients(deps.paths)).toEqual({ 'twake-cedar-mcp': { services: ['mail', 'chat'] } });
+    expect(shown).toContain('✓ Cedar · the gateway answers at http://127.0.0.1:8790/mcp');
+    expect(shown).toContain('Client ID: twake-cedar-mcp');
+  });
+
+  it('exits with 1 when the gateway started for Cedar does not answer', async () => {
+    const { deps, setup } = await guidedWithCedar('darwin');
+    const passThrough = deps.fetch;
+    // another program holds its port; each try takes half a minute, which ends the wait for it
+    let late = 0;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + late);
+    deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).startsWith('http://127.0.0.1:8790/')) return passThrough(input, init);
+      late += 30_000;
+      return new Response('not the gateway', { status: 404 });
+    }) as typeof fetch;
+    try {
+      const { code, io, shown } = await setup([true, ['cedar'], ['mail'], 'twake-cedar-mcp', true]);
+      expect(code).toBe(1);
+      expect(io.out).toContain('does not answer at http://127.0.0.1:8790 yet');
+      expect(shown).toContain('✗ Cedar · the gateway does not answer at http://127.0.0.1:8790/mcp');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('speaks of Cedar in French when asked to', async () => {
+    const { deps, setup } = await guidedWithCedar('darwin');
+    deps.env = { ...deps.env, TWAKE_AI_LANGUAGE: 'fr' };
+    const { shown } = await setup([true, ['cedar'], ['mail', 'dav'], 'twake-cedar-mcp', true]);
+    expect(shown).toContain('Cedar (http://127.0.0.1:8790/mcp)\n  + passerelle       démarre maintenant, puis à chaque ouverture de session\n  + twake-cedar-mcp  pourra lire mail, dav');
+    expect(shown).toContain('✓ Cedar · la passerelle répond à http://127.0.0.1:8790/mcp');
+  });
+
+  it('sets up the other agents with a damaged list of clients, which stops it only with Cedar', async () => {
+    const { deps, ran, setup } = await guidedWithCedar('darwin');
+    await mkdir(join(deps.home, '.cursor'), { recursive: true });
+    await writePrivateFile(gatewayFile(deps.paths), '{"version":1}');
+    const agents = await setup([true, ['cursor'], ['mail'], true]);
+    expect(agents.io.out).toContain('Cursor: done');
+    const withCedar = await setup([true, ['cursor', 'cedar'], ['mail'], 'twake-cedar-mcp']);
+    expect(withCedar.code).toBe(1);
+    expect(withCedar.shown).toContain(`Setup stopped: ${gatewayFile(deps.paths)} is damaged: delete it`);
+    expect(ran).toEqual([]);
+  });
+
+  it('refuses Cedar among --agents, and says where to choose it', async () => {
+    const { deps } = await guidedWithCedar('darwin');
+    const io = captureIo();
+    expect(await main(['setup', '--agents', 'cursor,cedar', '--yes'], io, deps)).toBe(2);
+    expect(io.err).toContain(
+      'Cedar gets the Twake.ai services from the gateway: run `mcp-twake-ai setup` in a terminal, and choose it there.',
+    );
+    expect(await loadGatewayClients(deps.paths)).toEqual({});
+  });
 
   it('installs its service on Linux, which starts it now and at each login, then uninstalls it', async () => {
     const { deps, ran } = await serviceDesktop('linux');
