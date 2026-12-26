@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PassThrough, Readable } from 'node:stream';
+import { SERVICE_IDS } from '../src/broker.js';
 import { main, readLineFrom, type CliDeps, type Io } from '../src/cli.js';
+import { TwakeAiError } from '../src/errors.js';
 import { writePrivateFile } from '../src/files.js';
 import { chooseVault, openVault } from '../src/vault.js';
 import { matrixKey, OIDC_REFRESH_KEY } from '../src/grants.js';
@@ -16,7 +18,7 @@ import { loadConfig, saveConfig } from '../src/config.js';
 import { startFakeCozy, type FakeCozy } from './helpers/fake-cozy.js';
 import { startFakeSynapse, type FakeSynapse } from './helpers/fake-synapse.js';
 import { fakeNpm, installFakeMcp } from './helpers/fake-mcp.js';
-import { prefixDir, serverDir } from '../src/installer.js';
+import { prefixDir, serverDir, writeServerManifest } from '../src/installer.js';
 import { enterSharedChat, sharedChatFiles, stopSharedChat } from '../src/shared-chat.js';
 import { FAKE_HTTP_MCP } from './helpers/fake-http-mcp.js';
 import { sharedDeps } from './helpers/shared-chat-deps.js';
@@ -29,6 +31,7 @@ import { scriptedPrompter } from './helpers/scripted-prompter.js';
 import { cedarConfig, cursorConfig, vscodeConfig } from '../src/agents/locations.js';
 import { allowGatewayClient, gatewayFile, gatewayStateFile, gatewayStopFile, loadGatewayClients, recordGatewayState } from '../src/gateway-clients.js';
 import { startGateway } from '../src/gateway.js';
+import { CATALOG } from '../src/catalog.js';
 import { createLocalJWKSet } from 'jose';
 
 const run = promisify(execFile);
@@ -1069,6 +1072,11 @@ describe('main: gateway', () => {
       detached.push([command, ...args]);
       gateway.up = true;
     };
+    const npm = fakeNpm(deps.paths);
+    deps.runInstall = async (command, args) => {
+      ran.push(`npm ${args.at(-1)}`);
+      await npm(command, args);
+    };
     const passThrough = deps.fetch;
     deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1081,11 +1089,19 @@ describe('main: gateway', () => {
       return passThrough(input, init);
     }) as typeof fetch;
     expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
-    // its Twake Chat device already signed in, as the first `gateway install` leaves it
+    // its Twake Chat server installed and its device signed in, as the first `gateway install` leaves them
+    await installFakeMcp(deps.paths, 'chat');
     const config = (await loadConfig(deps.paths))!;
     await saveConfig(deps.paths, { ...config, chat: { gateway: { userId: '@alice:example.com', deviceId: 'GATEWAYDEVICE' } } });
     await (await openVault(config.vault, deps.paths)).set(matrixKey('gateway', 'access_token'), 'syt-gateway');
     return { deps, ran, detached, gateway };
+  }
+
+  /** These services found for the account's domain at sign-in, and no other. */
+  async function domainWith(deps: CliDeps, ...found: ('mail' | 'dav' | 'space' | 'project')[]) {
+    const config = (await loadConfig(deps.paths))!;
+    const services = Object.fromEntries(found.map((service) => [service, { url: `https://${service}.example.com/`, source: 'discovered' }]));
+    await saveConfig(deps.paths, { ...config, environment: { ...config.environment, services } });
   }
 
   /**
@@ -1287,6 +1303,51 @@ describe('main: gateway', () => {
     const again = captureIo();
     expect(await main(['gateway', 'uninstall'], again, deps)).toBe(0);
     expect(again.out).toBe('The gateway service was not installed.\n');
+  });
+
+  it('under npx, updates the gateway and the servers its clients may use, then starts it again', async () => {
+    const { deps, ran } = await serviceDesktop('darwin');
+    deps.cliPath = join(deps.home, '.npm', '_npx', 'abc', 'node_modules', 'mcp-twake-ai', 'build', 'bin.js');
+    await domainWith(deps, 'mail', 'dav', 'space', 'project');
+    await allowGatewayClient(deps.paths, 'cedar', ['project', 'mail']);
+    await allowGatewayClient(deps.paths, 'other', ['mail', 'dav']);
+    // as the version before left them: it pinned the same mcp-twake-dav, which is installed again all the same
+    await installFakeMcp(deps.paths, 'mail', undefined, '6.0.0');
+    await installFakeMcp(deps.paths, 'dav');
+    for (const name of ['mcp-twake-mail', 'mcp-twake-dav']) await writeServerManifest(serverDir(deps.paths, name), '0.8.0');
+    const install = captureIo();
+    expect(await main(['gateway', 'install'], install, deps)).toBe(0);
+    const [mail, dav, project] = [CATALOG.mail, CATALOG.dav, CATALOG.project].map((pkg) => `${pkg.name}@${pkg.version}`);
+    expect(ran).toEqual([`npm mcp-twake-ai@${version}`, `npm ${mail}`, `npm ${dav}`, `npm ${project}`, expect.stringMatching(/^launchctl bootout /), expect.stringMatching(/^launchctl bootstrap /)]);
+    expect(install.out).toBe(
+      `Installing ${mail} (1/3)…\nInstalling ${dav} (2/3)…\nInstalling ${project} (3/3)…\nThe gateway answers at http://127.0.0.1:8790, and starts at each login.\n`,
+    );
+    ran.length = 0;
+    expect(await main(['gateway', 'install'], captureIo(), deps)).toBe(0);
+    expect(ran.filter((command) => command.startsWith('npm '))).toEqual([]);
+  });
+
+  it.each([
+    ['while no client is allowed, for the one allowed next', []],
+    ['for a client allowed to use every service', [...SERVICE_IDS]],
+  ])('installs the servers of the services the account has, %s', async (_case, allowed) => {
+    const { deps, ran } = await serviceDesktop('darwin');
+    await domainWith(deps, 'mail');
+    if (allowed.length > 0) await allowGatewayClient(deps.paths, 'cedar', allowed);
+    expect(await main(['gateway', 'install'], captureIo(), deps)).toBe(0);
+    expect(ran.filter((command) => command.startsWith('npm '))).toEqual([`npm mcp-twake-mail@${CATALOG.mail.version}`]);
+  });
+
+  it('does not touch its service when a server cannot be installed', async () => {
+    const { deps, ran } = await serviceDesktop('darwin');
+    await domainWith(deps, 'mail');
+    deps.runInstall = async () => {
+      throw new TwakeAiError('unavailable', 'npm could not install the Twake.ai MCP servers: code ENOTFOUND');
+    };
+    const install = captureIo();
+    expect(await main(['gateway', 'install'], install, deps)).toBe(1);
+    expect(install.err).toBe('mcp-twake-ai: npm could not install the Twake.ai MCP servers: code ENOTFOUND\n');
+    expect(ran).toEqual([]);
   });
 
   it('connects Twake Chat for the gateway once its service is installed, unless it already is', async () => {

@@ -181,7 +181,10 @@ describe('entryPoint', () => {
 
   it('says how to install a missing server', async () => {
     const { paths } = await tempPaths();
-    await expect(entryPoint(paths, 'space')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('mcp-twake-space') });
+    await expect(entryPoint(paths, 'space')).rejects.toMatchObject({
+      code: 'unsupported',
+      message: 'mcp-twake-space is not installed for mcp-twake-ai: run `mcp-twake-ai export --agent <id>`.',
+    });
   });
 });
 

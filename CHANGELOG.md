@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- `gateway install` also installs the servers of the services its clients may use, at the versions mcp-twake-ai pins: `npx mcp-twake-ai@latest gateway install` updates the gateway and its servers, where it left the servers at their old versions. While no client is allowed, it installs those of the account. The gateway names this command when a server is not installed, instead of `export`, which is for other agents.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

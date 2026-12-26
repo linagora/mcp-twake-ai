@@ -8,6 +8,7 @@ import { getToken, isServiceId, SERVICE_IDS, type BrokerDeps, type ServiceId } f
 import { serviceEnv, type CatalogContext } from './catalog.js';
 import { loadConfig, type TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
+import { defaultServices } from './exporter.js';
 import {
   allowGatewayClient,
   checkClientId,
@@ -56,6 +57,8 @@ export interface GatewayCliDeps {
   cliPath: string;
   /** mcp-twake-ai's command at a path that lasts, for the service: installed into the private prefix when run through npx */
   serviceCli(): Promise<string>;
+  /** installs the servers of these services as `setup` does for the agents: those missing, at another version, or installed by another mcp-twake-ai */
+  installServers(services: ServiceId[]): Promise<void>;
   /** launchctl, systemctl, reg */
   run: FileRunner;
   uid: number;
@@ -131,6 +134,12 @@ async function serviceDeps(d: GatewayCliDeps): Promise<ServiceDeps> {
   return { ...servicePlace(d), launch: { nodePath: d.nodePath, nodeArgs: d.nodeArgs, cliPath: await d.serviceCli() }, detach: d.detach };
 }
 
+/** The services whose servers the gateway needs: of those the account has, the ones its clients may use, or all while no client is allowed. */
+async function servicesToInstall(paths: AppPaths, config: TwakeAiConfig): Promise<ServiceId[]> {
+  const clients = Object.values(await loadGatewayClients(paths));
+  return defaultServices(config).filter((service) => clients.length === 0 || clients.some((client) => client.services.includes(service)));
+}
+
 /** Asks the metadata until the gateway answers, for 20 s at most. */
 async function answering(url: string, fetchFn: typeof fetch, timeoutMs = 20_000): Promise<boolean> {
   const until = Date.now() + timeoutMs;
@@ -147,8 +156,11 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
     case 'install': {
       const values = parseAlone(rest, { port: { type: 'string' } });
       const at = port(values.port, await knownPort(d.paths));
-      await configured(d.paths);
-      await installService(await serviceDeps(d), at);
+      const config = await configured(d.paths);
+      const deps = await serviceDeps(d);
+      // before the gateway starts again: this version may pin other versions of the servers than the one before
+      await d.installServers(await servicesToInstall(d.paths, config));
+      await installService(deps, at);
       const url = `http://127.0.0.1:${at}`;
       d.stdout(
         (await answering(url, d.fetch))
@@ -247,7 +259,7 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       // each server as `run` starts it, for the agent `gateway`; what this process's environment sets wins, as in `run`
       const command = async (service: ServiceId, current: TwakeAiConfig): Promise<UpstreamCommand> => ({
         command: d.nodePath,
-        args: [await entryPoint(d.paths, service)],
+        args: [await entryPoint(d.paths, service, 'mcp-twake-ai gateway install')],
         env: { ...serviceEnv(service, GATEWAY_AGENT, d.context(current)), ...own },
       });
       // Twake Chat as `run chat` reaches it, the config read again at each connection: `login --chat --agent gateway`
