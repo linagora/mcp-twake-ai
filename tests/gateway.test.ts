@@ -643,6 +643,14 @@ describe('gateway serve', () => {
     expect(existsSync(sharedChatFiles(paths, 'gateway').state)).toBe(false);
   });
 
+  it('says how to install a server that is missing: its service was allowed after `gateway install`', { timeout: 30_000 }, async () => {
+    const { paths, token } = await chatAccount();
+    await allowGatewayClient(paths, 'cedar', ['chat', 'mail']);
+    const g = await serve(paths);
+    const client = await connect(`${g.url}/mail`, await token());
+    await expect(client.listTools()).rejects.toThrow('mcp-twake-mail is not installed for mcp-twake-ai: run `mcp-twake-ai gateway install`');
+  });
+
   it('serves the account mcp-twake-ai is signed in with now, not the one it started with', { timeout: 30_000 }, async () => {
     const idp = await startFakeIdp();
     closing.push(() => idp.close());

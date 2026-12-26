@@ -275,6 +275,7 @@ function gatewayDeps(io: Io, deps: CliDeps): GatewayCliDeps {
     cliPath: deps.cliPath,
     // run from npx's cache, which npm may empty: the service runs the copy installed into the prefix
     serviceCli: async () => (isNpxCache(deps.cliPath) ? selfInstall(deps.paths, packageVersion(), deps.runInstall) : deps.cliPath),
+    installServers: async (services) => void (await ensureInstalled(deps.paths, services, { run: deps.runInstall, print: (line) => io.stdout(`${line}\n`) })),
     ...serviceTools(deps),
     version: packageVersion(),
     context: (config) => catalogContext(config, deps),

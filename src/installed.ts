@@ -28,14 +28,14 @@ export async function installedVersion(paths: AppPaths, name: string): Promise<s
   }
 }
 
-/** The JS file that starts an installed MCP server: its package's bin. */
-export async function entryPoint(paths: AppPaths, service: ServiceId): Promise<string> {
+/** The JS file that starts an installed MCP server: its package's bin. `installCommand`: what the user is told to run when the server is missing. */
+export async function entryPoint(paths: AppPaths, service: ServiceId, installCommand = 'mcp-twake-ai export --agent <id>'): Promise<string> {
   const pkg = CATALOG[service];
   let manifest: { bin?: string | Record<string, string> };
   try {
     manifest = JSON.parse(await readFile(join(packageDir(paths, pkg.name), 'package.json'), 'utf8')) as typeof manifest;
   } catch {
-    throw new TwakeAiError('unsupported', `${pkg.name} is not installed for mcp-twake-ai: run \`mcp-twake-ai export --agent <id>\`.`);
+    throw new TwakeAiError('unsupported', `${pkg.name} is not installed for mcp-twake-ai: run \`${installCommand}\`.`);
   }
   const bin = typeof manifest.bin === 'string' ? manifest.bin : (manifest.bin?.[pkg.name] ?? Object.values(manifest.bin ?? {})[0]);
   if (!bin) throw new TwakeAiError('bad_response', `${pkg.name} declares no command to start.`);
