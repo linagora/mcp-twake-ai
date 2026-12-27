@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - `gateway install` also installs the servers of the services its clients may use, at the versions mcp-twake-ai pins: `npx mcp-twake-ai@latest gateway install` updates the gateway and its servers, where it left the servers at their old versions. While no client is allowed, it installs those of the account. The gateway names this command when a server is not installed, instead of `export`, which is for other agents.
+- Twake Calendar is pinned to mcp-twake-dav 5.2.3. An event whose rule gives no date no longer blocks it: with 5.2.1, a read that met one, a received invitation included, could go on without end. A series is written with the rule its approval shows, or refused, and is listed at its start whatever its rule. An event on whole days is written on the days its approval shows, where 5.2.1 could write it the day before. A date whose day and month may be the other way round is asked for as YYYY-MM-DD, where 5.2.1 took "05/01/2027" for 1 May. In English, "Friday at 10am" said on a Saturday is on the next Friday, "tomorrow at 14h30" is at 14:30, and "between January 5 and January 7" gives the three days, where 5.2.1 gave the first one.
 
 ## [0.9.0] - 2026-12-26
 
