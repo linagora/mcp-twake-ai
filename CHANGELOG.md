@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-28
+
+### Fixed
+
+- Twake Calendar is pinned to mcp-twake-dav 5.2.4. An event whose file names a time zone without defining it is given at its time, where 5.2.3 read it on the clock of the machine: 16:00 in `Asia/Bangkok` was 16:00 on a machine in Paris, where it is 10:00, and `check_availability` called that time free.
+
 ## [0.10.0] - 2026-12-28
 
 ### Changed
