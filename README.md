@@ -237,7 +237,7 @@ Typed by you in a terminal, a write is approved without a question (`--i` asks f
 
 ### MCP clients that speak only HTTP: `gateway`
 
-Some MCP clients cannot start a process and reach their servers over HTTP only. The gateway offers them the Twake.ai services on `127.0.0.1`, read-only: only the tools a server marks as reading (`readOnlyHint`) are listed and run. For Twake Chat, the gateway is one more agent, `gateway`, with a device of its own: `gateway install` signs it in once, as `login --chat --agent gateway` does, and the gateway joins that agent's shared Chat server at the first request that needs it, then lets it go after 10 minutes without a call (an mcp-twake-chat older than 0.7.0 runs as its child, as `run chat` starts it).
+Some MCP clients cannot start a process and reach their servers over HTTP only. The gateway offers them the Twake.ai services on `127.0.0.1`. A client only reads, unless you [let it write](#letting-a-client-write): the tools listed and run are those a server marks as reading (`readOnlyHint`). For Twake Chat, the gateway is one more agent, `gateway`, with a device of its own: `gateway install` signs it in once, as `login --chat --agent gateway` does, and the gateway joins that agent's shared Chat server at the first request that needs it, then lets it go after 10 minutes without a call (an mcp-twake-chat older than 0.7.0 runs as its child, as `run chat` starts it).
 
 ```sh
 mcp-twake-ai gateway install      # now and at each login: http://127.0.0.1:8790/mcp
@@ -252,6 +252,25 @@ One address, `/mcp`, serves every service the client may use: one server to add,
 
 The client signs in to your identity provider itself, with OAuth and PKCE (the gateway's `401` names the provider, RFC 9728), and sends an access token: a JWT signed by the provider, for the audience `twake-ai-gateway`, with your email, issued to a client you allowed with `gateway allow <client_id>`. At the identity provider, that client is public, requires PKCE, and gets JWT access tokens with `twake-ai-gateway` among their audiences and the user's claims in them (LemonLDAP::NG: `oidcRPMetaDataOptionsPublic`, `oidcRPMetaDataOptionsRequirePKCE`, `oidcRPMetaDataOptionsAccessTokenJWT`, `oidcRPMetaDataOptionsAdditionalAudiences`, `oidcRPMetaDataOptionsAccessTokenClaims`). The provider must also answer `/.well-known/oauth-authorization-server` with its metadata or a `404`: MCP clients built on the TypeScript SDK read that address first, and stop at the HTML page the LemonLDAP::NG portal returns there with a `200`. The gateway passes no token on: behind it, each server runs as `run` starts it, with your sign-in, and Twake Chat with the gateway's own device. `gateway remove <client_id>` stops a client at its next request; `logout` stops them all and the gateway with them (its service starts it again at the next login, with no client); `uninstall` also removes the service. Once your session has expired, each call says to run `mcp-twake-ai login`, and a Chat call without a Chat session, `mcp-twake-ai login --chat --agent gateway`. `status` shows whether the gateway answers, each client's last call and, once a client may use Chat, the gateway's Chat device; the journal has one line per call, without its arguments or result.
 
+#### Letting a client write
+
+`--write` lets a client write to the services it names, Twake Mail and Twake Calendar for now:
+
+```sh
+mcp-twake-ai gateway allow cedar --services mail,dav,project --write mail,dav
+```
+
+| Tools                                       | How                                                  |
+| ------------------------------------------- | ---------------------------------------------------- |
+| `send_email`, `reply_email`, `create_event` | each with a preview, which you approve with the call |
+| `add_label`, `create_draft`, `reply_draft`  | without a preview: they send nothing                 |
+
+Every other tool that writes stays refused, those that delete included. An email is plain text here, without HTML or a file: the text you approve is the one that is sent. `add_label` takes the folders you made, never a system one.
+
+The arguments of a call do not say everything it does: `reply_email` takes the id of an email, not the address the reply goes to. So the client first calls `preview_reply_email`, which writes nothing and answers with the text the server wants you to approve: sender, recipients and subject, or the date and the calendar of an event. It then calls `reply_email` with the same arguments and that text as `preview`, and you approve both together, hours later if need be. The gateway writes only if the server still asks for the same text. If the recipient changed meanwhile, or if an event "tomorrow" is approved the next day, nothing is done and the answer gives the new preview. The gateway never makes a write again by itself: when a server stops before it answers, the client is told that the write may have been done.
+
+The gateway cannot check that you approved: asking you is the client's part. Let a client write only if it shows you each of these calls in full and waits for your answer. `gateway allow` without `--write` takes the right back; the guided setup never gives it, and keeps it for the services you still choose; `status` shows it.
+
 #### Cedar
 
 [Cedar](https://github.com/hanneshapke/cedar) reaches its MCP servers over HTTP only. Run it on the same computer as mcp-twake-ai, since the gateway listens on `127.0.0.1` only, and choose it in the guided setup (`mcp-twake-ai setup`): it asks for Cedar's client ID at your identity provider, allows that client to read the services you choose, installs the gateway, then shows what to enter in Cedar. It writes nothing into Cedar's settings, which hold its secrets.
@@ -259,6 +278,9 @@ The client signs in to your identity provider itself, with OAuth and PKCE (the g
 1. Cedar refuses an address on your computer unless it runs with `MCP_ALLOW_PRIVATE=on`, which its documentation keeps for development: it also opens to Cedar every other http or private address. For its app, quit it, add `"MCP_ALLOW_PRIVATE": "on"` to `cedar_env` in `~/Library/Application Support/io.github.hanneshapke.cedar/config.json` (`%APPDATA%\io.github.hanneshapke.cedar\config.json` on Windows), then start it again.
 2. In Settings → MCP servers, add a server: URL `http://127.0.0.1:8790/mcp`, _Sign in with OAuth_, the client ID, your identity provider as the authorization server (issuer), and no client secret.
 3. Sign in, then review its tools: Cedar uses only those you approve.
+4. To [let it write](#letting-a-client-write), run `mcp-twake-ai gateway allow <client_id> --services <its services> --write mail,dav`, then review the new tools. Name every service it uses: this list replaces the one it had. Cedar asks you before each call that changes something, or [holds it](https://github.com/hanneshapke/cedar#the-outbox) until you approve it when an agent runs without you. Do not allow these calls for always: Cedar would then write without asking. It asks for labels and drafts too, unless the review of these three tools says that they only read.
+
+A held call that you edit is refused, with its new preview, unless you changed only a text that stays longer than 80 characters: a preview names such a text and does not repeat it.
 
 At the identity provider, Cedar's client is set up as described above, with the redirect URI that Cedar's form shows (`http://127.0.0.1:13000/api/oauth/mcp/callback` for its app).
 
@@ -281,7 +303,7 @@ On Windows: `%APPDATA%\twake-ai` and `%LOCALAPPDATA%\twake-ai`. `TWAKE_AI_HOME` 
 
 ## Security
 
-Sign-in with PKCE, the session in the OS keychain, no secret in your agents' files, tokens sent only to HTTPS servers of your own domain, and every write approved by you. [SECURITY.md](SECURITY.md) details the security model and how to report a vulnerability privately.
+Sign-in with PKCE, the session in the OS keychain, no secret in your agents' files, tokens sent only to HTTPS servers of your own domain, and every write approved by you (a client of the gateway that you let write asks you itself). [SECURITY.md](SECURITY.md) details the security model and how to report a vulnerability privately.
 
 ## Development
 

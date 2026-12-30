@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `gateway allow <client_id> --write mail,dav` lets a client of the gateway write (#75): send an email, reply to one and create an event, each with a preview to approve, then label an email and save a draft, in plain text. The gateway writes only if the server still asks for what the preview says: a reply whose recipient changed since is refused. Without `--write`, a client only reads, as before. The gateway cannot check that you approved a call: let a client write only if it shows you each one and waits for your answer.
+
 ## [0.10.1] - 2026-12-28
 
 ### Fixed

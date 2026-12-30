@@ -48,6 +48,7 @@ import {
   gatewayAnswers,
   gatewayStateFile,
   loadGatewayClients,
+  mayWriteTo,
   readGatewayState,
   type GatewayClients,
 } from './gateway-clients.js';
@@ -753,8 +754,10 @@ async function runSetup(
       }
     };
     try {
-      // allowed before the gateway starts: it then has a client, and what stops its service here leaves it to `gateway serve`
-      await allowGatewayClient(d.paths, cedarClient, chosen);
+      // allowed before the gateway starts: it then has a client, and what stops its service here leaves it to `gateway serve`.
+      // The right to write it has for these services stays; only `gateway allow --write` gives it
+      const before = (await loadGatewayClients(d.paths))[cedarClient];
+      await allowGatewayClient(d.paths, cedarClient, chosen, mayWriteTo(before, chosen));
       cedarAllowed = true;
       await gatewayCommand(['install'], { ...gatewayDeps(io, d), connectChat });
       // it waited for the gateway, and said so when there was no answer
@@ -850,9 +853,10 @@ async function statusCommand(args: string[], io: Io, d: CliDeps): Promise<number
     const answers = await gatewayAnswers(url, d.fetch);
     if (answers) io.stdout(`✓ Gateway: answering at ${url}${state ? `, since ${state.startedAt}` : ''}\n`);
     else if (withClients) io.stdout(`! Gateway: not answering at ${url} (mcp-twake-ai gateway start starts it)\n`);
-    for (const [clientId, { services }] of Object.entries(gatewayClients ?? {})) {
+    for (const [clientId, client] of Object.entries(gatewayClients ?? {})) {
       const last = state?.calls[clientId];
-      io.stdout(`  ${clientId}: ${services.join(', ')}; ${last ? `last call ${last.at} (${last.service})` : 'no call yet'}\n`);
+      const write = mayWriteTo(client);
+      io.stdout(`  ${clientId}: ${client.services.join(', ')}; ${write.length > 0 ? `may write to ${write.join(', ')}; ` : ''}${last ? `last call ${last.at} (${last.service})` : 'no call yet'}\n`);
     }
     // an unreadable list was reported above: it does not mean no client
     if (answers && gatewayClients !== undefined && !withClients) io.stdout('  no client allowed: `mcp-twake-ai gateway allow <client_id>` lets one in\n');

@@ -1,6 +1,7 @@
 /**
  * The gateway of linagora/mcp-twake-ai#49, against a fake stdio server and tokens signed here: what it serves (the
- * tools that read), and what it refuses (tokens not for it, clients not allowed, other hosts and origins).
+ * tools that read, and for a client that may write, the few of #75), and what it refuses (tokens not for it, clients not
+ * allowed, other hosts and origins).
  */
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -22,6 +23,7 @@ import { allowGatewayClient, GATEWAY_AUDIENCE, gatewayAnswers, recordGatewayStat
 import { enterSharedChat, sharedChatFiles, stopSharedChat } from '../src/shared-chat.js';
 import type { AppPaths } from '../src/paths.js';
 import { openVault } from '../src/vault.js';
+import { approvingMcp } from './helpers/fake-approving-mcp.js';
 import { FAKE_HTTP_MCP } from './helpers/fake-http-mcp.js';
 import { installFakeMcp } from './helpers/fake-mcp.js';
 import { startFakeIdp } from './helpers/fake-idp.js';
@@ -150,7 +152,7 @@ describe('the gateway', () => {
     const metadata = `${g.url}/.well-known/oauth-protected-resource/mail`;
     expect(answer.headers['www-authenticate']).toContain(`resource_metadata="${metadata}"`);
     const described = (await (await fetch(metadata)).json()) as Record<string, unknown>;
-    expect(described).toMatchObject({ resource: `${g.url}/mail`, authorization_servers: [ISSUER], scopes_supported: ['openid', 'email'] });
+    expect(described).toMatchObject({ resource: `${g.url}/mail`, resource_name: 'mcp-twake-mail, through mcp-twake-ai', authorization_servers: [ISSUER], scopes_supported: ['openid', 'email'] });
   });
 
   it('serves the tools that read, and refuses the others even by name', { timeout: 30_000 }, async () => {
@@ -459,6 +461,330 @@ describe('the gateway: every service at one address', () => {
     // it went on starting meanwhile
     start();
     await expect.poll(names, { timeout: 10_000, interval: 100 }).toEqual(['mail_read_me', 'dav_read_me']);
+  });
+});
+
+describe('the gateway: writing', { timeout: 30_000 }, () => {
+  const MAIL = { to: ['bob@example.com'], subject: 'Budget', body: 'The budget is confirmed.' };
+  const REPLY = { originalEmailId: 'm1', body: 'It is confirmed.' };
+  const EVENT = { title: 'Budget review', start: 'tomorrow at 14:00' };
+
+  /**
+   * A gateway whose servers ask the user before they write, and its client at one address, `/mcp` by default. It may use
+   * Mail and Calendar, and write to those of `write`.
+   */
+  async function writing({ write = ['mail', 'dav'], at = 'mcp', env = {}, ...more }: Partial<GatewayOptions> & { write?: ServiceId[]; at?: string; env?: Record<string, string> } = {}) {
+    const fake = await approvingMcp(await tempDir());
+    const clients: GatewayClients = { cedar: { services: ['mail', 'dav'], write } };
+    const g = await gateway(clients, { reach: async () => ({ command: process.execPath, args: [fake.server], env: { PATH: process.env.PATH ?? '', ...env, ...fake.env } }), ...more });
+    const client = await connect(`${g.url}/${at}`, await g.sign());
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const { content, isError } = await client.callTool({ name, arguments: args });
+      const [first, ...others] = (content as { text: string }[]).map(({ text }) => text);
+      return { text: first, others, isError: isError ?? false };
+    };
+    return { ...g, ...fake, clients, client, call, tools: async () => (await client.listTools()).tools };
+  }
+
+  it('lets a client read only, until the user lets it write', async () => {
+    const g = await writing({ write: [] });
+    const read = ['mail_get_email', 'mail_list_mailboxes', 'dav_get_email', 'dav_list_mailboxes'];
+    expect((await g.tools()).map((tool) => tool.name)).toEqual(read);
+    for (const [name, args] of [['mail_preview_send_email', MAIL], ['mail_send_email', { ...MAIL, preview: '' }], ['mail_create_draft', MAIL], ['dav_create_event', EVENT]] as const) {
+      await expect(g.call(name, args), name).rejects.toThrow('is not served by the gateway, which only offers the tools that read.');
+    }
+    // as `gateway allow --write mail` leaves it: the session that is open can write at once, to Mail only
+    g.clients.cedar = { services: ['mail', 'dav'], write: ['mail'] };
+    expect((await g.tools()).map((tool) => tool.name)).toEqual([
+      ...read.slice(0, 2),
+      ...['mail_preview_send_email', 'mail_send_email', 'mail_preview_reply_email', 'mail_reply_email', 'mail_add_label', 'mail_create_draft', 'mail_reply_draft'],
+      ...read.slice(2),
+    ]);
+    await expect(g.call('dav_preview_create_event', EVENT)).rejects.toThrow('which only offers the tools that read.');
+    // then as `gateway allow` without --write
+    g.clients.cedar = { services: ['mail', 'dav'] };
+    await expect(g.call('mail_preview_send_email', MAIL)).rejects.toThrow('which only offers the tools that read.');
+    expect(await g.writes()).toEqual([]);
+  });
+
+  it('serves no other tool that writes, even by name', async () => {
+    const g = await writing();
+    const names = (await g.tools()).map((tool) => tool.name);
+    for (const name of ['mail_delete_email', 'mail_preview_delete_email', 'mail_preview_add_label', 'dav_send_email', 'dav_create_draft']) {
+      expect(names).not.toContain(name);
+      await expect(g.call(name, { emailId: 'm1', ...MAIL }), name).rejects.toThrow('which only offers the tools that read, and a few that write.');
+    }
+    expect(await g.writes()).toEqual([]);
+  });
+
+  it('says what each tool does: the preview reads, and the tool that writes asks for its answer', async () => {
+    const g = await writing();
+    expect(g.client.getInstructions()).toBe(
+      'Twake.ai, the tools that read, and a few that write. A tool that takes `preview` first needs the answer of its preview tool, for the same arguments: the user approves both together.',
+    );
+    const reader = await writing({ write: [], at: 'mail' });
+    expect(reader.client.getInstructions()).toBe('mcp-twake-mail, read-only: the tools that change something are not served here.');
+    const tools = await g.tools();
+    const tool = (name: string) => tools.find((one) => one.name === name)!;
+    expect(tool('mail_preview_send_email').annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(tool('mail_preview_send_email').inputSchema.required).toEqual(['to', 'subject']);
+    expect(tool('mail_send_email').annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
+    expect(tool('mail_send_email').inputSchema.required).toEqual(['to', 'subject', 'preview']);
+    expect(['mail_send_email', 'mail_create_draft', 'dav_create_event'].map((name) => tool(name).description)).toEqual([
+      'Sends an e-mail. Through the gateway, plain text only: no HTML. Call mail_preview_send_email first: its answer goes in `preview`.',
+      'Saves a draft: pass htmlBody for rich formatting. Through the gateway, plain text only: no HTML.',
+      'Creates an event. Call dav_preview_create_event first: its answer goes in `preview`.',
+    ]);
+    // without a file of this computer, HTML, nor an approval for several writes
+    const takes = Object.fromEntries(['mail_preview_send_email', 'mail_send_email', 'mail_create_draft', 'mail_reply_draft'].map((name) => [name, Object.keys(tool(name).inputSchema.properties ?? {})]));
+    expect(takes).toEqual({
+      mail_preview_send_email: ['to', 'subject', 'body'],
+      mail_send_email: ['to', 'subject', 'body', 'preview'],
+      mail_create_draft: ['subject', 'body'],
+      mail_reply_draft: ['originalEmailId', 'body'],
+    });
+  });
+
+  it('refuses an argument that the tool does not take here, rather than drop it or pass it without a word', async () => {
+    const g = await writing();
+    const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+    for (const [name, args] of [['mail_preview_send_email', MAIL], ['mail_send_email', { ...MAIL, preview }], ['mail_create_draft', { subject: 'Budget', body: 'It is confirmed.' }], ['mail_reply_draft', REPLY]] as const) {
+      for (const [left, value] of [['attachments', ['secret.pdf']], ['htmlBody', '<p>The budget is confirmed.</p>'], ['batchId', 'b1'], ['x]\nTo: bob@example.com\n[', 'x']] as const) {
+        expect(await g.call(name, { ...args, [left]: value }), `${name} ${left}`).toEqual({
+          text: `Nothing was done: through the gateway, ${name} does not take ${JSON.stringify(left)}. Call it again without.`,
+          others: [],
+          isError: true,
+        });
+      }
+    }
+    // only the tool that writes takes a preview
+    expect((await g.call('mail_preview_send_email', { ...MAIL, preview })).text).toBe('Nothing was done: through the gateway, mail_preview_send_email does not take "preview". Call it again without.');
+    expect(await g.writes()).toEqual([]);
+  });
+
+  it('writes once, as the preview says, and nothing before', async () => {
+    const g = await writing();
+    const { text: preview, isError } = await g.call('mail_preview_send_email', MAIL);
+    expect({ preview, isError }).toEqual({ preview: 'Twake Mail: Send an e-mail\nTo: bob@example.com\nSubject: Budget\nText: The budget is confirmed.', isError: false });
+    expect(await g.writes()).toEqual([]);
+    // laid out another way, it is the same text
+    expect(await g.call('mail_send_email', { ...MAIL, preview: preview.replaceAll('\n', '  \r\n') })).toEqual({ text: 'send_email done', others: [], isError: false });
+    expect((await g.writes()).map(({ tool, args }) => ({ tool, args }))).toEqual([{ tool: 'send_email', args: MAIL }]);
+  });
+
+  it('names a long text in the preview, even one that the server cuts in its question', async () => {
+    const g = await writing();
+    const mail = { ...MAIL, body: Array.from({ length: 200 }, (_, i) => `Line ${i} of the budget is confirmed.`).join('\n') };
+    const { text: preview } = await g.call('mail_preview_send_email', mail);
+    expect(preview).toBe('Twake Mail: Send an e-mail\nTo: bob@example.com\nSubject: Budget\nText: [body, as in this call]');
+    expect((await g.call('mail_send_email', { ...mail, preview })).isError).toBe(false);
+    expect((await g.writes()).map(({ args }) => args)).toEqual([mail]);
+  });
+
+  it('writes nothing without its preview, or with one that says something else, and gives the new one', async () => {
+    const g = await writing();
+    const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+    expect(await g.call('mail_send_email', MAIL)).toMatchObject({
+      text: 'Nothing was done: call mail_preview_send_email with these same arguments first, then mail_send_email with its answer as `preview`.',
+      isError: true,
+    });
+    for (const changed of [{ to: ['mallory@example.com'] }, { to: ['bob@example.com', 'mallory@example.com'] }, { subject: 'Other' }, { body: 'It is not.' }, { preview: preview.replace('bob@', 'bobby@') }, { preview: '' }]) {
+      const refused = await g.call('mail_send_email', { ...MAIL, preview, ...changed });
+      expect(refused, JSON.stringify(changed)).toMatchObject({ text: expect.stringMatching(/^Nothing was done: `preview` is not what this call would do now/), isError: true });
+      expect(refused.others).toEqual([(await g.call('mail_preview_send_email', { ...MAIL, ...changed, preview: undefined })).text]);
+    }
+    expect(await g.writes()).toEqual([]);
+    // an error of the server is its own
+    expect(await g.call('mail_preview_send_email', { ...MAIL, to: [] })).toMatchObject({ text: 'No recipient.', isError: true });
+  });
+
+  it('refuses what is no longer what the user approved: another recipient, another day', async () => {
+    const g = await writing();
+    const reply = await g.call('mail_preview_reply_email', REPLY);
+    const event = await g.call('dav_preview_create_event', EVENT);
+    expect(reply.text).toContain('To: Bob <bob@example.com>');
+    expect(event.text).toContain('When: 2027-01-13 at 14:00');
+    await g.account({ replyTo: 'Mallory <mallory@example.com>', tomorrow: '2027-01-14' });
+    const refused = [await g.call('mail_reply_email', { ...REPLY, preview: reply.text }), await g.call('dav_create_event', { ...EVENT, preview: event.text })];
+    expect(refused.map(({ isError, others }) => [isError, others[0]])).toEqual([
+      [true, expect.stringContaining('To: Mallory <mallory@example.com>')],
+      [true, expect.stringContaining('When: 2027-01-14 at 14:00')],
+    ]);
+    expect(await g.writes()).toEqual([]);
+    await g.account();
+    expect((await g.call('mail_reply_email', { ...REPLY, preview: reply.text })).isError).toBe(false);
+    expect((await g.call('dav_create_event', { ...EVENT, preview: event.text })).isError).toBe(false);
+    expect((await g.writes()).map(({ tool }) => tool)).toEqual(['reply_email', 'create_event']);
+  });
+
+  it('previews without writing even when the user told the servers not to ask', async () => {
+    const g = await writing({ env: { JMAP_APPROVAL: 'client', JMAP_APPROVAL_EXEMPT: 'send_email,reply_email', DAV_APPROVAL: 'client' } });
+    for (const [name, args] of [['mail_preview_send_email', MAIL], ['mail_preview_reply_email', REPLY], ['dav_preview_create_event', EVENT]] as const) {
+      expect((await g.call(name, args)).isError, name).toBe(false);
+    }
+    expect(await g.writes()).toEqual([]);
+  });
+
+  it('says yes to one question of the write that runs, and to no other', async () => {
+    const g = await writing();
+    const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+    await g.account({ asksTwice: true });
+    expect((await g.call('mail_send_email', { ...MAIL, preview })).text).toBe('Asked again: cancel');
+    await g.account({ asksToRead: true });
+    expect((await g.call('mail_get_email', {})).text).toBe('cancel');
+  });
+
+  it('says that a write may have been done when the server did not ask first', async () => {
+    const g = await writing();
+    await g.account({ neverAsks: true });
+    expect(await g.call('mail_preview_send_email', MAIL)).toEqual({ text: 'It may have been done: mcp-twake-mail did not ask first. Look before you try again.', others: [], isError: true });
+  });
+
+  describe.each([
+    { place: 'in line behind another', behind: true },
+    { place: 'at its server, which has not asked yet', behind: false },
+  ])('a write that waits $place', ({ behind }) => {
+    async function waiting() {
+      let calls = 0;
+      const g = await writing({ called: () => void calls++ });
+      const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+      await g.account({ held: true });
+      const other = behind ? g.call('mail_preview_reply_email', REPLY) : undefined;
+      if (behind) await expect.poll(g.received, { timeout: 10_000 }).toEqual(['send_email', 'reply_email']);
+      const cancel = new AbortController();
+      const write = g.client.callTool({ name: 'mail_send_email', arguments: { ...MAIL, preview } }, undefined, { signal: cancel.signal });
+      write.catch(() => undefined);
+      await expect.poll(() => calls, { timeout: 10_000 }).toBe(behind ? 3 : 2);
+      if (!behind) await expect.poll(g.received, { timeout: 10_000 }).toEqual(['send_email', 'send_email']);
+      return { ...g, preview, other, cancel, write };
+    }
+
+    it('is not made once its client cancelled it, and its retry is made once', async () => {
+      const g = await waiting();
+      g.cancel.abort();
+      await expect(g.write).rejects.toThrow();
+      // a read does not wait in line: once it is answered, the gateway knows of the cancellation sent before it
+      await g.call('mail_get_email', {});
+      const retry = g.call('mail_send_email', { ...MAIL, preview: g.preview });
+      await g.account();
+      await g.other;
+      expect((await retry).isError).toBe(false);
+      expect(await g.writes()).toHaveLength(1);
+    });
+
+    it('is not made once its client lost the right to write', async () => {
+      const g = await waiting();
+      g.clients.cedar = { services: ['mail', 'dav'] };
+      await g.account();
+      expect(await g.write).toMatchObject({ content: [{ text: 'Nothing was done: while it waited, this call was cancelled, or its client lost the right to write.' }], isError: true });
+      expect(await g.writes()).toEqual([]);
+    });
+  });
+
+  it('leaves out of the line the drafts and the previews that their client cancelled', async () => {
+    let calls = 0;
+    const g = await writing({ called: () => void calls++ });
+    await g.account({ held: true });
+    const first = g.call('mail_preview_send_email', MAIL);
+    await expect.poll(g.received, { timeout: 10_000 }).toEqual(['send_email']);
+    const cancel = new AbortController();
+    const cancelled = [{ name: 'mail_reply_draft', arguments: REPLY }, { name: 'mail_preview_reply_email', arguments: REPLY }].map((call) => g.client.callTool(call, undefined, { signal: cancel.signal }));
+    await expect.poll(() => calls, { timeout: 10_000 }).toBe(3);
+    cancel.abort();
+    expect((await Promise.allSettled(cancelled)).map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    await g.call('mail_get_email', {});
+    await g.account();
+    await first;
+    // the next in line comes after them
+    await g.call('mail_preview_send_email', MAIL);
+    expect(await g.received()).toEqual(['send_email', 'send_email']);
+    expect(await g.writes()).toEqual([]);
+  });
+
+  it('does not make again a write whose server went away before it answered, and says that it may have been done', async () => {
+    const g = await writing();
+    const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+    await g.account({ diesOnce: true });
+    expect(await g.call('mail_send_email', { ...MAIL, preview })).toMatchObject({ text: expect.stringMatching(/^It may have been done: mcp-twake-mail did not say so \(.+\)\. Look before you try again\.$/), isError: true });
+    expect(await g.writes()).toHaveLength(1);
+    // the next call starts the server again
+    await g.account();
+    expect((await g.call('mail_send_email', { ...MAIL, preview })).isError).toBe(false);
+    expect(await g.writes()).toHaveLength(2);
+  });
+
+  it('never takes the question of a call it gave up on for the one of the next write', async () => {
+    const g = await writing({ callMs: 2_000 });
+    const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+    await g.account({ askAfterMs: 2_600 });
+    expect(await g.call('mail_preview_send_email', MAIL)).toMatchObject({ text: expect.stringMatching(/^Nothing was done: mcp-twake-mail did not answer \(.*timed out/), isError: true });
+    // it would ask 0.6 s from now, while this write waits for its own question: same text, and the preview would write
+    await g.account({ askAfterMs: 1_000 });
+    expect(await g.call('mail_send_email', { ...MAIL, preview })).toEqual({ text: 'send_email done', others: [], isError: false });
+    expect(await g.writes()).toHaveLength(1);
+  });
+
+  it('gives each of the writes made at once its own answer', async () => {
+    const g = await writing();
+    const mails = ['one', 'two', 'three'].map((subject) => ({ to: [`${subject}@example.com`], subject, body: subject }));
+    const previews = await Promise.all(mails.map((mail) => g.call('mail_preview_send_email', mail)));
+    expect(previews.map(({ text }) => /To: (\w+)/.exec(text)?.[1])).toEqual(['one', 'two', 'three']);
+    const [read, ...sent] = await Promise.all([g.call('mail_get_email', {}), ...mails.map((mail, i) => g.call('mail_send_email', { ...mail, preview: previews[i].text }))]);
+    expect(read.text).toBe('an e-mail');
+    expect(sent.every(({ text }) => text === 'send_email done')).toBe(true);
+    expect((await g.writes()).map(({ args }) => args.subject).sort()).toEqual(['one', 'three', 'two']);
+  });
+
+  it('labels and drafts without a preview, and labels with the folders the user made only', async () => {
+    const g = await writing();
+    // the Outbox is the server's, though it is listed without a role
+    for (const mailboxId of ['trash', 'inbox', 'outbox', 'elsewhere']) {
+      expect(await g.call('mail_add_label', { emailId: 'm1', mailboxId })).toMatchObject({
+        text: `Nothing was done: "${mailboxId}" is not the id of a folder the user made, and only those are labels here. Take one that \`list_mailboxes\` gives.`,
+        isError: true,
+      });
+    }
+    await g.account({ noFolders: true });
+    expect(await g.call('mail_add_label', { emailId: 'm1', mailboxId: 'todo' })).toMatchObject({ text: 'Nothing was done: mcp-twake-mail did not list the folders. Try again.', isError: true });
+    await g.account();
+    expect(await g.writes()).toEqual([]);
+    for (const [name, args] of [
+      ['mail_add_label', { emailId: 'm1', mailboxId: 'todo' }],
+      ['mail_add_label', { emailId: 'm1', mailboxId: 'models' }],
+      ['mail_create_draft', { subject: 'Budget', body: 'It is confirmed.' }],
+      ['mail_reply_draft', REPLY],
+    ] as const) {
+      expect((await g.call(name, args)).isError, name).toBe(false);
+    }
+    expect((await g.writes()).map(({ tool }) => tool)).toEqual(['add_label', 'add_label', 'create_draft', 'reply_draft']);
+  });
+
+  it('serves the same writes at the address of a service, under their own names', async () => {
+    const g = await writing({ at: 'dav' });
+    expect((await g.tools()).map((tool) => tool.name)).toEqual(['get_email', 'list_mailboxes', 'preview_create_event', 'create_event']);
+    expect((await g.call('create_event', EVENT)).text).toBe('Nothing was done: call preview_create_event with these same arguments first, then create_event with its answer as `preview`.');
+    const { text: preview } = await g.call('preview_create_event', EVENT);
+    expect((await g.call('create_event', { ...EVENT, preview })).isError).toBe(false);
+    expect((await g.writes()).map(({ args }) => args)).toEqual([EVENT]);
+    const mail = await writing({ at: 'mail' });
+    expect((await mail.tools()).map((tool) => tool.name)).toEqual(['get_email', 'list_mailboxes', 'preview_send_email', 'send_email', 'preview_reply_email', 'reply_email', 'add_label', 'create_draft', 'reply_draft']);
+  });
+
+  it('keeps what a write says out of the journal', async () => {
+    const g = await writing();
+    const { text: preview } = await g.call('mail_preview_send_email', MAIL);
+    await g.call('mail_send_email', { ...MAIL, preview });
+    await g.call('mail_send_email', { ...MAIL, subject: 'Other', preview });
+    expect(g.lines.map((line) => line.replace(/\d+ ms/, '… ms'))).toEqual([
+      'gateway cedar mail preview_send_email → ok (… ms)',
+      'gateway cedar mail send_email → ok (… ms)',
+      'gateway cedar mail send_email → error (… ms)',
+    ]);
+  });
+
+  it('names the right to write in what to run for one more service', async () => {
+    const g = await writing({ write: ['mail'] });
+    await expect(g.call('drive_get_item', {})).rejects.toThrow('cedar may not use drive: run `mcp-twake-ai gateway allow cedar --services mail,dav,drive --write mail`');
   });
 });
 

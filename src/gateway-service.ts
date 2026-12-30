@@ -99,7 +99,7 @@ const unitWord = (text: string, command: boolean) => {
 /** Restart=on-failure, as KeepAlive on macOS. */
 export function systemdUnit(launch: Launch, port: number, env: NodeJS.ProcessEnv): string {
   return `[Unit]
-Description=mcp-twake-ai gateway: Twake.ai, read-only, for the MCP clients that speak HTTP
+Description=mcp-twake-ai gateway: Twake.ai for the MCP clients that speak HTTP
 
 [Service]
 ExecStart=${[launch.nodePath, ...superviseArgs(launch, port)].map((arg) => unitWord(arg, true)).join(' ')}

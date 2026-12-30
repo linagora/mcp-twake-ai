@@ -1008,6 +1008,35 @@ describe('main: gateway', () => {
     expect(again.out).toBe('cedar was not allowed.\n');
   });
 
+  it('lets a client write where --write says, and only read once it is allowed again without it', async () => {
+    const deps = await testDeps();
+    const allow = async (...args: string[]) => {
+      const io = captureIo();
+      return { code: await main(['gateway', 'allow', 'cedar', ...args], io, deps), ...io };
+    };
+    const both = await allow('--services', 'mail,dav', '--write', 'mail,dav');
+    expect(both.code).toBe(0);
+    expect(both.out).toMatch(/\nIt may also write:\n {2}mail: send_email, reply_email, add_label, create_draft, reply_draft\n {2}dav: create_event\n$/);
+    // what the gateway cannot check is the user's to know
+    expect(both.err).toContain('Let a client write only if it shows you each of these calls in full and waits for your answer: the gateway cannot check that you approved.\n');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'], write: ['mail', 'dav'] } });
+    const less = await allow('--services', 'mail,dav', '--write', 'dav');
+    expect(less.out).toMatch(/\nIt may also write:\n {2}dav: create_event\nIt may no longer write to mail\.\n$/);
+    const none = await allow('--services', 'mail,dav');
+    expect(none.out).toMatch(/\/dav\nIt may no longer write to dav\.\n$/);
+    expect(none.err).not.toContain('write');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
+    for (const [args, why] of [
+      [['--write', 'chat'], '--write takes some of mail, dav, not chat.'],
+      [['--write', ''], '--write takes some of mail, dav.'],
+      [['--services', 'chat,dav', '--write', 'mail,dav'], '--write names mail, which --services leaves out: name it in both.'],
+    ] as const) {
+      const refused = await allow(...args);
+      expect([refused.code, refused.err], args.join(' ')).toEqual([2, expect.stringContaining(why)]);
+    }
+    expect(await loadGatewayClients(deps.paths)).toEqual({ cedar: { services: ['mail', 'dav'] } });
+  });
+
   it('loses its clients with uninstall, even without a configuration to read', async () => {
     const deps = await testDeps();
     // no gateway answers here, whatever runs on this computer
@@ -1026,7 +1055,7 @@ describe('main: gateway', () => {
   it('shows in status whether the gateway answers, then its clients and their last call', { timeout: 30_000 }, async () => {
     const deps = await testDeps();
     expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
-    await allowGatewayClient(deps.paths, 'cedar', ['mail', 'dav']);
+    await allowGatewayClient(deps.paths, 'cedar', ['mail', 'dav'], ['mail']);
     await allowGatewayClient(deps.paths, 'other', ['mail']);
     const running = await startGateway({
       port: 0,
@@ -1043,7 +1072,7 @@ describe('main: gateway', () => {
     await state.written();
     const up = captureIo();
     expect(await main(['status', '--no-start'], up, deps)).toBe(0);
-    expect(up.out).toContain(`✓ Gateway: answering at ${running.url}, since 2026-12-11T08:00:00.000Z\n  cedar: mail, dav; last call 2026-12-11T09:14:03.000Z (mail)\n  other: mail; no call yet\n`);
+    expect(up.out).toContain(`✓ Gateway: answering at ${running.url}, since 2026-12-11T08:00:00.000Z\n  cedar: mail, dav; may write to mail; last call 2026-12-11T09:14:03.000Z (mail)\n  other: mail; no call yet\n`);
     await running.close();
     const down = captureIo();
     // a gateway started by hand may be stopped: said, without failing status
@@ -1164,6 +1193,19 @@ describe('main: gateway', () => {
     expect((await setup([true, ['cedar'], ['mail', 'dav'], 'acme-cedar', true])).code).toBe(0);
     const again = await setup([true, ['cedar'], ['mail', 'dav'], 'acme-cedar', false]);
     expect(again.shown).toContain('Cedar (http://127.0.0.1:8790/mcp)\n  ~ gateway          starts again, from this version\n  = acme-cedar       may already read mail, dav\n');
+  });
+
+  it('gives Cedar no right to write, keeps the one it has for the services still chosen, and says which one goes', async () => {
+    const { deps, setup } = await guidedWithCedar('darwin');
+    const choose = (services: string[], confirm: boolean) => setup([true, ['cedar'], services, 'acme-cedar', confirm]);
+    await allowGatewayClient(deps.paths, 'acme-cedar', ['mail', 'dav'], ['mail', 'dav']);
+    expect((await choose(['mail', 'dav'], true)).shown).toContain('  = acme-cedar       may already read mail, dav; may still write to mail, dav\n');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ 'acme-cedar': { services: ['mail', 'dav'], write: ['mail', 'dav'] } });
+    expect((await choose(['mail'], true)).shown).toContain('  ~ acme-cedar       may read mail, instead of mail, dav; may still write to mail; may no longer write to dav\n');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ 'acme-cedar': { services: ['mail'], write: ['mail'] } });
+    // a service chosen again is read only: its right went with it
+    expect((await choose(['mail', 'dav'], true)).shown).toContain('  ~ acme-cedar       may read mail, dav, instead of mail; may still write to mail\n');
+    expect(await loadGatewayClients(deps.paths)).toEqual({ 'acme-cedar': { services: ['mail', 'dav'], write: ['mail'] } });
   });
 
   it('connects Twake Chat for the gateway when Cedar gets Chat, and says so first', async () => {
