@@ -127,13 +127,23 @@ describe('main', () => {
     expect(await main(['token', 'project'], first, deps)).toBe(0);
     expect(JSON.parse(first.out)).toEqual({ access_token: expect.stringMatching(/^access-/), expires_at: 3_000_300 });
     expect(first.out.endsWith('}\n')).toBe(true);
-    expect(idp.refreshCount).toBe(0);
+    expect(idp.refreshCount).toBe(1);
 
     deps.clock.t += 1_000;
     const second = captureIo();
     expect(await main(['token', 'mail'], second, deps)).toBe(0);
     expect(JSON.parse(second.out).access_token).not.toBe(JSON.parse(first.out).access_token);
-    expect(idp.refreshCount).toBe(1);
+    expect(idp.refreshCount).toBe(2);
+  });
+
+  it('serves a token that outlives the browser session of the sign-in', async () => {
+    const deps = await testDeps();
+    expect(await main(['login', '--email', 'alice@example.com'], captureIo(), deps)).toBe(0);
+    idp.endBrowserSession();
+    const io = captureIo();
+    expect(await main(['token', 'mail'], io, deps)).toBe(0);
+    const { access_token } = JSON.parse(io.out) as { access_token: string };
+    expect((await fetch(`${idp.url}/userinfo`, { headers: { authorization: `Bearer ${access_token}` } })).status).toBe(200);
   });
 
   it('keeps, after sign-in, the calendar server that takes the Twake session', async () => {
