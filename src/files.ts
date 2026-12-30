@@ -1,7 +1,24 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { TwakeAiError } from './errors.js';
+
+/**
+ * On Windows, a file cannot be replaced while another process reads it, nor read at the moment it is replaced: tried
+ * again, for a second. The servers of an agent start together, and all read the same cached token.
+ */
+async function onceFree<T>(work: () => Promise<T>): Promise<T> {
+  for (let left = 20; ; left--) {
+    try {
+      return await work();
+    } catch (error) {
+      const busy = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '');
+      if (!busy || left === 0) throw error;
+      await delay(50);
+    }
+  }
+}
 
 /** Writes `data` to `path` atomically (temporary file, then rename), readable by the owner only. */
 export async function writePrivateFile(path: string, data: string): Promise<void> {
@@ -16,7 +33,7 @@ export async function writePrivateFile(path: string, data: string): Promise<void
     await handle.close();
   }
   try {
-    await rename(tmp, path);
+    await onceFree(() => rename(tmp, path));
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;
@@ -36,7 +53,7 @@ export async function assertPrivateFile(path: string, platform: NodeJS.Platform 
 export async function readPrivateJson(path: string): Promise<unknown> {
   try {
     await assertPrivateFile(path);
-    return JSON.parse(await readFile(path, 'utf8')) as unknown;
+    return JSON.parse(await onceFree(() => readFile(path, 'utf8'))) as unknown;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
