@@ -35,6 +35,10 @@ export interface FakeIdp {
   /** client_id and scope of the last authorization or device request */
   lastClientId: string | undefined;
   lastScope: string | undefined;
+  /** /userinfo answers this HTTP status (503…) */
+  userinfoFailureStatus: number | undefined;
+  /** refuses the access tokens given at a sign-in, as LemonLDAP::NG does once the browser's session is over */
+  endBrowserSession(): void;
   issueRefreshToken(): string;
   /** a JWT access token (RFC 9068) signed with the keys of its jwks_uri; `claims` add to or replace the usual ones */
   signAccessToken(claims?: Record<string, unknown>): Promise<string>;
@@ -55,6 +59,7 @@ export async function startFakeIdp(): Promise<FakeIdp> {
   const codes = new Map<string, { challenge: string; redirectUri: string }>();
   const refreshTokens = new Set<string>();
   const accessTokens = new Set<string>();
+  const signInTokens = new Set<string>();
   let devicePolls = 0;
   let deviceChallenge = '';
   const token = (prefix: string) => `${prefix}-${randomBytes(6).toString('hex')}`;
@@ -82,6 +87,10 @@ export async function startFakeIdp(): Promise<FakeIdp> {
     deviceVerificationUri: undefined,
     lastClientId: undefined,
     lastScope: undefined,
+    userinfoFailureStatus: undefined,
+    endBrowserSession() {
+      for (const access of signInTokens) accessTokens.delete(access);
+    },
     issueRefreshToken() {
       const refresh = token('refresh');
       refreshTokens.add(refresh);
@@ -100,9 +109,10 @@ export async function startFakeIdp(): Promise<FakeIdp> {
       }),
   };
 
-  const issue = (withRefresh: boolean) => {
+  const issue = (withRefresh: boolean, atSignIn = false) => {
     const access = token('access');
     accessTokens.add(access);
+    if (atSignIn) signInTokens.add(access);
     const body: Record<string, unknown> = { token_type: 'Bearer' };
     if (!idp.omitAccessToken) body.access_token = access;
     if (idp.expiresIn !== undefined) body.expires_in = idp.expiresInAsString ? String(idp.expiresIn) : idp.expiresIn;
@@ -178,7 +188,7 @@ export async function startFakeIdp(): Promise<FakeIdp> {
           codes.delete(code);
           const challenge = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url');
           if (!entry || entry.challenge !== challenge || entry.redirectUri !== form.get('redirect_uri')) return json(400, { error: 'invalid_grant' });
-          return json(200, issue(true));
+          return json(200, issue(true, true));
         }
         if (grant === 'refresh_token') {
           const presented = form.get('refresh_token') ?? '';
@@ -193,11 +203,12 @@ export async function startFakeIdp(): Promise<FakeIdp> {
           if (idp.deviceDenied) return json(400, { error: 'access_denied' });
           if (idp.deviceSlowDownFirst && devicePolls === 1) return json(400, { error: 'slow_down' });
           if (devicePolls <= idp.devicePendingPolls + (idp.deviceSlowDownFirst ? 1 : 0)) return json(400, { error: 'authorization_pending' });
-          return json(200, issue(true));
+          return json(200, issue(true, true));
         }
         return json(400, { error: 'unsupported_grant_type' });
       }
       case '/userinfo': {
+        if (idp.userinfoFailureStatus) return json(idp.userinfoFailureStatus, { error: 'temporarily_unavailable' });
         const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
         if (!accessTokens.has(bearer)) return json(401, { error: 'invalid_token' });
         return json(200, idp.userinfo);

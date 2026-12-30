@@ -52,11 +52,30 @@ async function signedIn(): Promise<BrokerDeps & { root: string }> {
 }
 
 describe('getToken', () => {
-  it('serves the cached token without contacting the IdP', async () => {
+  it('serves the cached token while the IdP accepts it', async () => {
     const d = await signedIn();
-    await writeCachedToken(d.paths, 'oidc', { accessToken: 'cached', expiresAt: NOW + 600 });
-    expect(await getToken('project', d)).toEqual({ access_token: 'cached', expires_at: NOW + 600 });
-    expect(idp.refreshCount).toBe(0);
+    const first = await getToken('mail', d);
+    expect(await getToken('project', d)).toEqual(first);
+    expect(idp.refreshCount).toBe(1);
+  });
+
+  it('renews, once, a cached token that the IdP refuses before its end', async () => {
+    const d = await signedIn();
+    await writeCachedToken(d.paths, 'oidc', { accessToken: 'refused', expiresAt: NOW + 36_000 });
+    const renewed = await getToken('mail', d);
+    expect(renewed.access_token).toMatch(/^access-/);
+    expect(await getToken('dav', d)).toEqual(renewed);
+    expect(idp.refreshCount).toBe(1);
+  });
+
+  it('serves the cached token when the IdP cannot say whether it accepts it', async () => {
+    const d = await signedIn();
+    const cached = await getToken('mail', d);
+    idp.userinfoFailureStatus = 503;
+    expect(await getToken('dav', d)).toEqual(cached);
+    await idp.close();
+    expect(await getToken('dav', d)).toEqual(cached);
+    expect(idp.refreshCount).toBe(1);
   });
 
   it('refreshes when nothing is cached, keeps the rotated refresh token and caches the access token', async () => {
@@ -95,11 +114,17 @@ describe('getToken', () => {
     const d = await signedIn();
     await d.vault.set(OIDC_REFRESH_KEY, 'refresh-revoked');
     await expect(getToken('mail', d)).rejects.toMatchObject({ code: 'login_required' });
+    // nor when the cached token is refused with it
+    await writeCachedToken(d.paths, 'oidc', { accessToken: 'refused', expiresAt: NOW + 36_000 });
+    await expect(getToken('mail', d)).rejects.toMatchObject({ code: 'login_required' });
   });
 
-
-  it('refreshes once when eight processes ask at the same moment', { timeout: 60_000 }, async () => {
+  it.each([
+    ['nothing is cached', undefined],
+    ['the IdP refuses the cached token', 'refused'],
+  ])('refreshes once when eight processes ask at the same moment and %s', { timeout: 60_000 }, async (_when, accessToken) => {
     const d = await signedIn();
+    if (accessToken) await writeCachedToken(d.paths, 'oidc', { accessToken, expiresAt: Math.floor(Date.now() / 1000) + 36_000 });
     const worker = join(repoRoot, 'tests', 'helpers', 'token-worker.ts');
     const outputs = await Promise.all(
       Array.from({ length: 8 }, () =>
@@ -108,6 +133,7 @@ describe('getToken', () => {
     );
     const tokens = outputs.map(({ stdout }) => (JSON.parse(stdout) as { access_token: string }).access_token);
     expect(new Set(tokens).size).toBe(1);
+    expect(tokens[0]).toMatch(/^access-/);
     expect(idp.refreshCount).toBe(1);
   });
 });
