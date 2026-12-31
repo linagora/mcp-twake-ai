@@ -55,7 +55,15 @@ describe('PKCE and authorization URL', () => {
       code_challenge: 'c1',
       code_challenge_method: 'S256',
       login_hint: 'alice@example.com',
+      prompt: 'consent',
     });
+  });
+
+  it('asks for consent only with offline_access, which an identity provider may leave out without it', () => {
+    const prompt = (scope: string) => new URL(authorizeUrl(meta, { ...client, scope }, { redirectUri: 'http://127.0.0.1:8765/callback', state: 's1', challenge: 'c1' })).searchParams.get('prompt');
+    expect(prompt('openid  offline_access\temail')).toBe('consent');
+    expect(prompt('openid email')).toBeNull();
+    expect(prompt('openid not_offline_access')).toBeNull();
   });
 });
 
