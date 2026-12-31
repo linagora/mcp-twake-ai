@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { getToken, isServiceId, SERVICE_IDS, type BrokerDeps, type ServiceId } from './broker.js';
+import { getToken, SERVICE_IDS, type BrokerDeps, type ServiceId } from './broker.js';
 import { serviceEnv, type CatalogContext } from './catalog.js';
 import { loadConfig, type TwakeAiConfig } from './config.js';
 import { TwakeAiError } from './errors.js';
@@ -20,6 +20,7 @@ import {
   gatewayStateFile,
   gatewayStopFile,
   loadGatewayClients,
+  mayWriteTo,
   readGatewayState,
   recordGatewayState,
   removeGatewayClient,
@@ -28,6 +29,7 @@ import {
   type GatewayStateRecorder,
 } from './gateway-clients.js';
 import { installService, startService, supervise, uninstallService, whereItSays, type ServiceDeps, type ServicePlace } from './gateway-service.js';
+import { WRITABLE_SERVICES, writeTools } from './gateway-writes.js';
 import type { ChatServer, GatewayAccount, UpstreamCommand } from './gateway.js';
 import { entryPoint } from './installer.js';
 import { journal } from './journal.js';
@@ -39,7 +41,7 @@ export const GATEWAY_USAGE = `  mcp-twake-ai gateway install [--port <port>]
   mcp-twake-ai gateway uninstall
   mcp-twake-ai gateway start [--port <port>] [--no-wait]
   mcp-twake-ai gateway stop
-  mcp-twake-ai gateway allow <client_id> [--services <list>] [--port <port>]
+  mcp-twake-ai gateway allow <client_id> [--services <list>] [--write <list>] [--port <port>]
   mcp-twake-ai gateway remove <client_id>
   mcp-twake-ai gateway serve [--port <port>]
 `;
@@ -106,11 +108,10 @@ export async function knownPort(paths: AppPaths): Promise<number> {
   return (await readGatewayState(paths))?.port ?? DEFAULT_GATEWAY_PORT;
 }
 
-function services(list: string | undefined): ServiceId[] {
-  if (list === undefined) return [...SERVICE_IDS];
+function services(option: '--services' | '--write', list: string, among: readonly ServiceId[]): ServiceId[] {
   const wanted = list.split(',').map((s) => s.trim()).filter(Boolean);
-  const unknown = wanted.filter((s) => !isServiceId(s));
-  if (wanted.length === 0 || unknown.length > 0) throw usage(`--services takes some of ${SERVICE_IDS.join(', ')}${unknown.length ? `, not ${unknown.join(', ')}` : ''}.`);
+  const unknown = wanted.filter((s) => !among.includes(s as ServiceId));
+  if (wanted.length === 0 || unknown.length > 0) throw usage(`${option} takes some of ${among.join(', ')}${unknown.length ? `, not ${unknown.join(', ')}` : ''}.`);
   return [...new Set(wanted)] as ServiceId[];
 }
 
@@ -225,16 +226,24 @@ export async function gatewayCommand(args: string[], d: GatewayCliDeps): Promise
       });
     }
     case 'allow': {
-      const { positionals, values } = parse(rest, { services: { type: 'string' }, port: { type: 'string' } });
+      const { positionals, values } = parse(rest, { services: { type: 'string' }, write: { type: 'string' }, port: { type: 'string' } });
       const [clientId, ...extra] = positionals;
       if (!clientId || extra.length > 0) throw usage('Name one client id.');
       // every option is checked before the list changes
-      const given = services(values.services as string | undefined);
+      const given = values.services === undefined ? [...SERVICE_IDS] : services('--services', values.services as string, SERVICE_IDS);
+      const write = values.write === undefined ? [] : services('--write', values.write as string, WRITABLE_SERVICES);
+      const left = write.filter((service) => !given.includes(service));
+      if (left.length > 0) throw usage(`--write names ${left.join(', ')}, which --services leaves out: name it in both.`);
       const at = port(values.port, await knownPort(d.paths));
-      await allowGatewayClient(d.paths, checkClientId(clientId), given);
+      const before = mayWriteTo((await loadGatewayClients(d.paths))[checkClientId(clientId)]);
+      await allowGatewayClient(d.paths, clientId, given, write);
       const address = (path: string) => `  http://127.0.0.1:${at}/${path}\n`;
       d.stdout(`${clientId} may use ${given.join(', ')} through the gateway, all at one address:\n${address(EVERY_SERVICE)}or each at its own:\n${given.map(address).join('')}`);
+      if (write.length > 0) d.stdout(`It may also write:\n${write.map((service) => `  ${service}: ${writeTools(service).join(', ')}\n`).join('')}`);
+      const lost = before.filter((service) => !write.includes(service));
+      if (lost.length > 0) d.stdout(`It may no longer write to ${lost.join(', ')}.\n`);
       d.stderr(`Its tokens must carry the audience ${GATEWAY_AUDIENCE} and the email claim: set both on the client at the identity provider.\n`);
+      if (write.length > 0) d.stderr('Let a client write only if it shows you each of these calls in full and waits for your answer: the gateway cannot check that you approved.\n');
       return 0;
     }
     case 'remove': {

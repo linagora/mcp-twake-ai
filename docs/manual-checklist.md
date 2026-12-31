@@ -54,7 +54,9 @@ Run it with a real Twake.ai account, after `scripts/live.mjs` (`LIVE_EMAIL=… n
 - [ ] In Cedar, Settings > MCP servers: the server signs in, and its tools wait for review.
 - [ ] A read: "What is on my calendar tomorrow?"
 - [ ] A write: Cedar has no tool for it.
-- [ ] `mcp-twake-ai status`: `✓ Gateway`, with Cedar's client and its last call.
+- [ ] `mcp-twake-ai gateway allow <client_id> --services mail,dav --write mail,dav`, then the new tools reviewed in Cedar. "Send me an email with the subject Test": Cedar shows the call with its preview, and nothing is sent before you approve it; then the email is in Twake Mail, once.
+- [ ] The same request, refused in Cedar: nothing is sent.
+- [ ] `mcp-twake-ai status`: `✓ Gateway`, with Cedar's client, where it may write and its last call.
 
 ## To finish
 

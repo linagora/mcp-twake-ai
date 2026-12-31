@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { SERVICE_IDS, type ServiceId } from './broker.js';
 import { TwakeAiError } from './errors.js';
 import { readPrivateJson, writePrivateFile } from './files.js';
+import { WRITABLE_SERVICES } from './gateway-writes.js';
 import type { AppPaths } from './paths.js';
 
 /** The audience a client's tokens carry for the gateway: an "additional audience" of its client at the identity provider. */
@@ -27,10 +28,13 @@ export function isClientId(value: string): boolean {
 
 // --- the clients the user allowed (gateway.json: no secret, client ids and their services) ---
 
-const ClientsFileSchema = z.object({
-  version: z.literal(1),
-  clients: z.record(z.string(), z.object({ services: z.array(z.enum(SERVICE_IDS)) })),
+const ClientSchema = z.object({
+  services: z.array(z.enum(SERVICE_IDS)),
+  /** where it may write too (#75); an mcp-twake-ai from before that leaves it out, and only lets the client read */
+  write: z.array(z.enum(SERVICE_IDS)).optional(),
 });
+const ClientsFileSchema = z.object({ version: z.literal(1), clients: z.record(z.string(), ClientSchema) });
+export type GatewayClient = z.infer<typeof ClientSchema>;
 export type GatewayClients = z.infer<typeof ClientsFileSchema>['clients'];
 
 export const gatewayFile = (paths: AppPaths) => join(paths.configDir, 'gateway.json');
@@ -52,9 +56,15 @@ export function checkClientId(clientId: string): string {
   return clientId;
 }
 
-export async function allowGatewayClient(paths: AppPaths, clientId: string, services: ServiceId[]): Promise<void> {
+/** Among these services, those this client may write to: never one it may not use, nor one where nothing writes. */
+export function mayWriteTo(client: GatewayClient | undefined, services: ServiceId[] = client?.services ?? []): ServiceId[] {
+  return (client?.write ?? []).filter((service) => services.includes(service) && WRITABLE_SERVICES.includes(service));
+}
+
+/** Replaces what this client may use, its right to write included: none unless `write` names services. */
+export async function allowGatewayClient(paths: AppPaths, clientId: string, services: ServiceId[], write: ServiceId[] = []): Promise<void> {
   const clients = await loadGatewayClients(paths);
-  clients[checkClientId(clientId)] = { services };
+  clients[checkClientId(clientId)] = { services, ...(write.length > 0 ? { write } : {}) };
   await saveGatewayClients(paths, clients);
 }
 
