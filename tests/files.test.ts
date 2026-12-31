@@ -1,4 +1,4 @@
-import { chmod, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readPrivateJson, writePrivateFile } from '../src/files.js';
@@ -19,6 +19,17 @@ describe('writePrivateFile', () => {
     await writePrivateFile(file, 'two');
     expect(await readFile(file, 'utf8')).toBe('two');
     expect(await readdir(dir)).toEqual(['secret.json']);
+  });
+
+  it('replaces a file that is being read, on Windows once it has been read', async () => {
+    const file = join(await tempDir(), 'secret.json');
+    await writePrivateFile(file, 'one');
+    const reader = await open(file);
+    const written = writePrivateFile(file, 'two');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await reader.close();
+    await written;
+    expect(await readFile(file, 'utf8')).toBe('two');
   });
 });
 

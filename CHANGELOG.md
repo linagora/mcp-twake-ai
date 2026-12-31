@@ -8,6 +8,12 @@ All notable changes to this project are documented in this file. The format foll
 
 - `gateway allow <client_id> --write mail,dav` lets a client of the gateway write (#75): send an email, reply to one and create an event, each with a preview to approve, then label an email and save a draft, in plain text. The gateway writes only if the server still asks for what the preview says: a reply whose recipient changed since is refused. Without `--write`, a client only reads, as before. The gateway cannot check that you approved a call: let a client write only if it shows you each one and waits for your answer.
 
+### Fixed
+
+- A token that the identity provider refuses before its end is renewed (#74). A session that ended at the provider left its token in the cache, given to the servers for up to 10 hours: Mail, Calendar, Space and Project failed all that time, where a renewal was enough. `token` now asks the provider (userinfo) before it gives the cached token, and renews it, once for every process, when it is refused. When the provider does not answer, the cached token is given as before.
+- `login` no longer leaves the servers the access token of the sign-in (#74). At LemonLDAP::NG, this token ends with the browser's session, sooner than announced: the servers get theirs from the refresh token, which does not depend on the browser.
+- On Windows, a token renewed while another process reads the cached one no longer fails with `EPERM`: the file is replaced as soon as it has been read.
+
 ## [0.10.1] - 2026-12-28
 
 ### Fixed

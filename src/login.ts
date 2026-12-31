@@ -17,7 +17,7 @@ import {
   type TokenSet,
 } from './oidc.js';
 import type { AppPaths } from './paths.js';
-import { deleteCachedToken, writeCachedToken } from './token-cache.js';
+import { deleteCachedToken } from './token-cache.js';
 import type { Vault } from './vault.js';
 
 export { OIDC_GRANT, OIDC_REFRESH_KEY };
@@ -64,7 +64,8 @@ export async function loginOidc(request: LoginRequest, deps: LoginDeps): Promise
   const userinfo = await fetchUserinfo(meta, tokens.accessToken, deps.http);
   await withLock(deps.paths.locksDir, OIDC_GRANT, async () => {
     await deps.vault.set(OIDC_REFRESH_KEY, refreshToken);
-    await writeCachedToken(deps.paths, OIDC_GRANT, { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt });
+    // the servers get theirs from the refresh token: at LemonLDAP::NG, this one ends with the browser's session
+    await deleteCachedToken(deps.paths, OIDC_GRANT);
   });
   const previous = await loadConfig(deps.paths).catch(() => undefined);
   const vault = deps.vault.kind === 'keyring' ? 'keyring' : 'file';
