@@ -55,8 +55,8 @@ export function gatewayWrite(service: ServiceId, name: string): GatewayWrite | u
 }
 
 /**
- * What the tools that write do not take through the gateway: a file of this computer; HTML, so that an email is the very
- * text the user approves; and a batch, approved once for several writes.
+ * What the tools that write do not take through the gateway: a file of this computer; HTML, so that an email is made from
+ * the very text the user approves; and a batch, approved once for several writes.
  */
 const LEFT_OUT = ['attachments', 'htmlBody', 'batchId'];
 
@@ -76,7 +76,7 @@ export function servedTools(service: ServiceId, all: Tool[], writes: boolean, pr
     const inputSchema = { ...tool.inputSchema, properties };
     const name = prefix + tool.name;
     // the server's own words may offer HTML
-    const description = `${tool.description ?? ''}${'htmlBody' in given ? ' Through the gateway, plain text only: no HTML.' : ''}`.trim();
+    const description = `${tool.description ?? ''}${'htmlBody' in given ? ' Through the gateway, write `body` only: HTML of your own is refused.' : ''}`.trim();
     if (write.how === 'direct') return [{ ...tool, name, description, inputSchema }];
     const first = previewName(name, tool.name);
     const preview = {
