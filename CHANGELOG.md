@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Twake Chat is pinned to mcp-twake-chat 0.10.0. A new tool, `get_received` (`chat_get_received` through the gateway), lists the messages other people sent, newest first, each with its `id` and date: a program that asks every few minutes knows which ones are new, direct messages included. `get_unread` no longer lists messages already read in a busy room.
+
 ## [0.14.0] - 2026-12-31
 
 ### Changed
