@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file. The format foll
 - `login` no longer leaves the servers the access token of the sign-in (#74). At LemonLDAP::NG, this token ends with the browser's session, sooner than announced: the servers get theirs from the refresh token, which does not depend on the browser.
 - On Windows, a token renewed while another process reads the cached one no longer fails with `EPERM`: the file is replaced as soon as it has been read.
 - `login` in a browser asks for the user's consent (`prompt=consent`) with `offline_access`, as OpenID Connect requires. Without it, an identity provider may leave `offline_access` out, and LemonLDAP::NG does so unless its client bypasses consent: the sign-in then failed with "gave no refresh token", or the session ended with the browser's. With LemonLDAP::NG, a client that bypasses consent shows no new page, and any other shows its consent page at each `login`. The sign-in from another device is unchanged.
+- Twake Calendar is pinned to mcp-twake-dav 5.2.5: when the calendar server refuses a token before its end, it asks for another one and sends the request again (#74). 5.2.4 kept the refused token until its end, up to an hour.
 
 ## [0.10.1] - 2026-12-28
 
