@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- Twake Mail is pinned to mcp-twake-mail 7.2.0. A draft opens in Twake Mail as if it had been written there: its empty lines stay, and its signature and quote are the ones its composer knows. `add_label` and `remove_label` take the labels of Twake Mail, by name, and the tools that read give the labels of each email. An answer to an email that no longer exists says that it may have been deleted.
 - Through the gateway, an email always has your signature and a reply always quotes the original: `signature` and `quote` are no longer offered to a client, and refused if it sends them. A model told that both are added had asked for a draft without either.
 - Through the gateway, `add_label` puts a label of Twake Mail on an email, by its name (`label`), and the email stays in its folder. It took the id of one of your folders (`mailboxId`) and put the email there too, which Twake Mail does not show as a label: a folder is now refused.
 
