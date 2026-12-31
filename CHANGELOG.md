@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Twake Mail is pinned to mcp-twake-mail 7.1.0: an email leaves formatted, its HTML version made from its text, read as Markdown, and `reply_email` quotes the original below your signature.
+- Through the gateway too, an email leaves formatted, from the very text you approve; HTML of the client's own stays refused. The tools said "plain text only", which kept a model from formatting: they now say to write `body` only.
+
 ## [0.11.0] - 2026-12-31
 
 ### Added

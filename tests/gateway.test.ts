@@ -531,8 +531,8 @@ describe('the gateway: writing', { timeout: 30_000 }, () => {
     expect(tool('mail_send_email').annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
     expect(tool('mail_send_email').inputSchema.required).toEqual(['to', 'subject', 'preview']);
     expect(['mail_send_email', 'mail_create_draft', 'dav_create_event'].map((name) => tool(name).description)).toEqual([
-      'Sends an e-mail. Through the gateway, plain text only: no HTML. Call mail_preview_send_email first: its answer goes in `preview`.',
-      'Saves a draft: pass htmlBody for rich formatting. Through the gateway, plain text only: no HTML.',
+      'Sends an e-mail. Through the gateway, write `body` only: HTML of your own is refused. Call mail_preview_send_email first: its answer goes in `preview`.',
+      'Saves a draft: pass htmlBody for rich formatting. Through the gateway, write `body` only: HTML of your own is refused.',
       'Creates an event. Call dav_preview_create_event first: its answer goes in `preview`.',
     ]);
     // without a file of this computer, HTML, nor an approval for several writes
