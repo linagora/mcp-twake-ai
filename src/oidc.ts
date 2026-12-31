@@ -79,6 +79,9 @@ export function authorizeUrl(
     code_challenge: p.challenge,
     code_challenge_method: 'S256',
     ...(p.loginHint ? { login_hint: p.loginHint } : {}),
+    // a session that outlasts the browser's is asked for with the user's consent, or the identity provider may leave it
+    // out without a word (OpenID Connect Core §11): LemonLDAP::NG does, unless its client bypasses consent
+    ...(client.scope.split(/\s+/).includes('offline_access') ? { prompt: 'consent' } : {}),
   }).toString();
   return url.toString();
 }
