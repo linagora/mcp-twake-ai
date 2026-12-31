@@ -7,7 +7,7 @@ import { withLock } from './lock.js';
 import { refreshMatrix } from './matrix.js';
 import { fetchUserinfo, refreshTokens, type OidcHttp } from './oidc.js';
 import type { AppPaths } from './paths.js';
-import { readCachedToken, writeCachedToken, type CachedToken } from './token-cache.js';
+import { readCachedToken, readRefusal, writeCachedToken, writeRefusal, type CachedToken } from './token-cache.js';
 import type { Vault } from './vault.js';
 
 export const SERVICE_IDS = ['mail', 'dav', 'drive', 'chat', 'space', 'project'] as const;
@@ -60,19 +60,33 @@ function advertise(token: CachedToken, d: BrokerDeps): TokenOutput {
   return { access_token: token.accessToken, expires_at: Math.min(token.expiresAt, d.now() + MAX_ADVERTISED_TTL_S) };
 }
 
-/** The cached token of a grant, or one renewal shared by every process waiting on the grant's lock. */
+/** The cached token of a grant, or one renewal, granted or refused, shared by every process waiting on the grant's lock. */
 async function cachedOrRenewed(d: BrokerDeps, grant: string, renew: () => Promise<CachedToken>, isRefused: (token: CachedToken) => Promise<boolean> = async () => false): Promise<CachedToken> {
   const fresh = (token: CachedToken | undefined): token is CachedToken => token !== undefined && token.expiresAt - EXPIRY_MARGIN_S > d.now();
   const cached = await readCachedToken(d.paths, grant);
   if (fresh(cached) && !(await isRefused(cached))) return cached;
+  await failIfJustRefused(d, grant);
   return withLock(d.paths.locksDir, grant, async () => {
-    // another process may have renewed while we waited for the lock
+    // another process may have renewed, or been refused, while we waited for the lock
     const again = await readCachedToken(d.paths, grant);
     if (fresh(again) && again.accessToken !== cached?.accessToken) return again;
-    const token = await renew();
-    await writeCachedToken(d.paths, grant, token);
-    return token;
+    await failIfJustRefused(d, grant);
+    try {
+      const token = await renew();
+      await writeCachedToken(d.paths, grant, token);
+      return token;
+    } catch (error) {
+      // only a sign-in changes this answer: the other failures (network, server down) may be over a moment later
+      if (error instanceof TwakeAiError && error.code === 'login_required') await writeRefusal(d.paths, grant, error.message, d.now()).catch(() => undefined);
+      throw error;
+    }
   });
+}
+
+/** Once the session is over, each server asks at each call: one request every now and then is enough to know whether it still is. */
+async function failIfJustRefused(d: BrokerDeps, grant: string): Promise<void> {
+  const message = await readRefusal(d.paths, grant, d.now());
+  if (message !== undefined) throw new TwakeAiError('login_required', message);
 }
 
 /** Mail, calendar, Space and Project share one access token: the twake-ai-agents client carries their four audiences. */

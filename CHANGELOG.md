@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Once your Twake session is over, your identity provider is asked for a new token every 30 seconds at most, whatever the number of servers and agents (#78). Each server asked again at each call, one after the other, with a refresh token already refused. The same goes for Twake Drive and Twake Chat. A new sign-in counts at once.
+
 ## [0.15.0] - 2026-12-31
 
 ### Changed

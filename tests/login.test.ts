@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getToken } from '../src/broker.js';
 import { loadConfig } from '../src/config.js';
 import type { TwakeEnvironment } from '../src/discovery.js';
 import { chooseLoginMode, loginOidc, OIDC_REFRESH_KEY, type LoginDeps } from '../src/login.js';
 import { fetchOidcMetadata } from '../src/oidc.js';
-import { readCachedToken, writeCachedToken } from '../src/token-cache.js';
+import { readCachedToken, writeCachedToken, writeRefusal } from '../src/token-cache.js';
 import { MemoryVault } from '../src/vault.js';
 import { startFakeIdp, type FakeIdp } from './helpers/fake-idp.js';
 import { tempPaths } from './helpers/tmp.js';
@@ -67,6 +68,13 @@ describe('loginOidc', () => {
     await writeCachedToken(d.paths, 'oidc', { accessToken: 'before', expiresAt: 9_000_000_000 });
     await loginOidc({ email: 'alice@example.com', environment, client, mode: 'browser', ports: [0] }, d);
     expect(await readCachedToken(d.paths, 'oidc')).toBeUndefined();
+  });
+
+  it('forgets that the session was over: the servers get a token at once', async () => {
+    const d = await deps();
+    await writeRefusal(d.paths, 'oidc', 'Your Twake session has expired', 1_000_000);
+    const config = await loginOidc({ email: 'alice@example.com', environment, client, mode: 'browser', ports: [0] }, d);
+    expect((await getToken('mail', { ...d, config, now: () => 1_000_001 })).access_token).toMatch(/^access-/);
   });
 
   it('still prints the URL to open when the browser cannot be opened', async () => {

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getToken, type BrokerDeps } from '../src/broker.js';
 import { saveConfig, type TwakeAiConfig } from '../src/config.js';
+import { withLock } from '../src/lock.js';
 import { OIDC_REFRESH_KEY } from '../src/login.js';
 import { fetchOidcMetadata } from '../src/oidc.js';
 import { readCachedToken, writeCachedToken } from '../src/token-cache.js';
@@ -50,6 +51,9 @@ async function signedIn(): Promise<BrokerDeps & { root: string }> {
   await vault.set(OIDC_REFRESH_KEY, idp.issueRefreshToken());
   return { root, paths, config, vault, http: {}, now: () => NOW };
 }
+
+const askFromAnotherProcess = (root: string) =>
+  run(process.execPath, ['--import', 'tsx', join(repoRoot, 'tests', 'helpers', 'token-worker.ts')], { cwd: repoRoot, env: { ...process.env, TWAKE_AI_HOME: root } });
 
 describe('getToken', () => {
   it('serves the cached token while the IdP accepts it', async () => {
@@ -125,16 +129,73 @@ describe('getToken', () => {
   ])('refreshes once when eight processes ask at the same moment and %s', { timeout: 60_000 }, async (_when, accessToken) => {
     const d = await signedIn();
     if (accessToken) await writeCachedToken(d.paths, 'oidc', { accessToken, expiresAt: Math.floor(Date.now() / 1000) + 36_000 });
-    const worker = join(repoRoot, 'tests', 'helpers', 'token-worker.ts');
-    const outputs = await Promise.all(
-      Array.from({ length: 8 }, () =>
-        run(process.execPath, ['--import', 'tsx', worker], { cwd: repoRoot, env: { ...process.env, TWAKE_AI_HOME: d.root } }),
-      ),
-    );
+    const outputs = await Promise.all(Array.from({ length: 8 }, () => askFromAnotherProcess(d.root)));
     const tokens = outputs.map(({ stdout }) => (JSON.parse(stdout) as { access_token: string }).access_token);
     expect(new Set(tokens).size).toBe(1);
     expect(tokens[0]).toMatch(/^access-/);
     expect(idp.refreshCount).toBe(1);
+  });
+
+  describe('once the IdP has refused a renewal', () => {
+    const EXPIRED = { code: 'login_required', message: 'Your Twake session has expired: run `mcp-twake-ai login`.' };
+
+    /** signedIn(), but the session is over: the IdP refuses the refresh token. */
+    async function sessionOver() {
+      const d = await signedIn();
+      await d.vault.set(OIDC_REFRESH_KEY, 'refresh-revoked');
+      idp.requests = [];
+      return d;
+    }
+
+    it('gives the same answer for 30 s without a request, then asks again', async () => {
+      const d = await sessionOver();
+      await writeCachedToken(d.paths, 'oidc', { accessToken: 'refused', expiresAt: NOW + 36_000 });
+      const requestsAt = async (now: number) => {
+        idp.requests = [];
+        await expect(getToken('mail', { ...d, now: () => now })).rejects.toMatchObject(EXPIRED);
+        return idp.requests;
+      };
+      expect(await requestsAt(NOW)).toEqual(['/userinfo', '/token']);
+      expect(await requestsAt(NOW + 29)).toEqual([]);
+      expect(await requestsAt(NOW + 30)).toEqual(['/token']);
+      expect(await requestsAt(NOW + 59)).toEqual([]);
+      // the clock was set back an hour: the refusal does not hold until then
+      expect(await requestsAt(NOW - 3600)).toEqual(['/token']);
+    });
+
+    it('asks it once for four processes', { timeout: 60_000 }, async () => {
+      const d = await sessionOver();
+      const outcomes = await Promise.allSettled(Array.from({ length: 4 }, () => askFromAnotherProcess(d.root)));
+      for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 'rejected', reason: { stderr: expect.stringContaining(EXPIRED.message) } });
+      expect(idp.requests).toEqual(['/token']);
+    });
+
+    it('answers without waiting for the lock', async () => {
+      const d = await sessionOver();
+      await expect(getToken('mail', d)).rejects.toMatchObject(EXPIRED);
+      await withLock(d.paths.locksDir, 'oidc', () => expect(getToken('dav', d)).rejects.toMatchObject(EXPIRED));
+    });
+
+    it('serves the token of the next renewal that succeeds', async () => {
+      const d = await sessionOver();
+      await expect(getToken('mail', d)).rejects.toMatchObject(EXPIRED);
+      await d.vault.set(OIDC_REFRESH_KEY, idp.issueRefreshToken());
+      const later = { ...d, now: () => NOW + 30 };
+      const token = await getToken('mail', later);
+      expect(await getToken('dav', later)).toEqual(token);
+      expect(idp.requests).toEqual(['/token', '/token', '/userinfo']);
+    });
+  });
+
+  it.each([
+    ['the network fails', () => ({ fetch: async () => Promise.reject(new TypeError('fetch failed')) }), 'network'],
+    ['the IdP is down', () => ({}), 'unavailable'],
+  ])('asks again at once when %s', async (_when, http, code) => {
+    const d = await signedIn();
+    idp.tokenFailureStatus = 503;
+    await expect(getToken('mail', { ...d, http: http() })).rejects.toMatchObject({ code });
+    idp.tokenFailureStatus = undefined;
+    expect((await getToken('mail', d)).access_token).toMatch(/^access-/);
   });
 });
 
@@ -190,6 +251,13 @@ describe('getToken for Drive and Chat', () => {
     expect(token).toEqual({ access_token: expect.stringMatching(/^cozy-access/), expires_at: NOW + 3600 });
     expect(await getToken('drive', d)).toEqual(token);
     expect(cozy.refreshCount).toBe(1);
+  });
+
+  it('still serves Drive when the Twake session is over', async () => {
+    const d = await withDrive();
+    await d.vault.set(OIDC_REFRESH_KEY, 'refresh-revoked');
+    await expect(getToken('mail', d)).rejects.toMatchObject({ code: 'login_required' });
+    expect((await getToken('drive', d)).access_token).toMatch(/^cozy-access/);
   });
 
   it('asks to connect Drive when it is not', async () => {
