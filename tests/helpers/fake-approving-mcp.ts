@@ -52,7 +52,7 @@ async function gated(tool, mode, lines, args) {
   return text(tool + ' done');
 }
 const mail = (tool, lines, args) => gated(tool, process.env.JMAP_APPROVAL, lines, args);
-const body = { body: z.string().optional(), htmlBody: z.string().optional(), attachments: z.array(z.string()).optional(), batchId: z.string().optional() };
+const body = { body: z.string().optional(), htmlBody: z.string().optional(), attachments: z.array(z.string()).optional(), batchId: z.string().optional(), signature: z.boolean().optional(), quote: z.boolean().optional() };
 /** The text as the question shows it: its beginning, when it is long. */
 const shown = (value = '') => 'Text: ' + (value.length > 3000 ? value.slice(0, 3000) + '… (+' + (value.length - 3000) + ')' : value);
 

@@ -56,9 +56,10 @@ export function gatewayWrite(service: ServiceId, name: string): GatewayWrite | u
 
 /**
  * What the tools that write do not take through the gateway: a file of this computer; HTML, so that an email is made from
- * the very text the user approves; and a batch, approved once for several writes.
+ * the very text the user approves; a batch, approved once for several writes; and what leaves the signature or the quoted
+ * original out: a model did so by mistake, and a draft is saved without the user's approval.
  */
-const LEFT_OUT = ['attachments', 'htmlBody', 'batchId'];
+const LEFT_OUT = ['attachments', 'htmlBody', 'batchId', 'signature', 'quote'];
 
 /**
  * The tools a client sees of a service, from all those its server lists: the ones annotated `readOnlyHint: true` (a tool

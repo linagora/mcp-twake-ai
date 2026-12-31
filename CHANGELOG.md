@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Through the gateway, an email always has your signature and a reply always quotes the original: `signature` and `quote` are no longer offered to a client, and refused if it sends them. A model told that both are added had asked for a draft without either.
+
 ## [0.12.0] - 2026-12-31
 
 ### Changed

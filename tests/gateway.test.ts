@@ -535,7 +535,7 @@ describe('the gateway: writing', { timeout: 30_000 }, () => {
       'Saves a draft: pass htmlBody for rich formatting. Through the gateway, write `body` only: HTML of your own is refused.',
       'Creates an event. Call dav_preview_create_event first: its answer goes in `preview`.',
     ]);
-    // without a file of this computer, HTML, nor an approval for several writes
+    // without a file of this computer, HTML, an approval for several writes, nor a way to leave out the signature or the quote
     const takes = Object.fromEntries(['mail_preview_send_email', 'mail_send_email', 'mail_create_draft', 'mail_reply_draft'].map((name) => [name, Object.keys(tool(name).inputSchema.properties ?? {})]));
     expect(takes).toEqual({
       mail_preview_send_email: ['to', 'subject', 'body'],
@@ -549,7 +549,7 @@ describe('the gateway: writing', { timeout: 30_000 }, () => {
     const g = await writing();
     const { text: preview } = await g.call('mail_preview_send_email', MAIL);
     for (const [name, args] of [['mail_preview_send_email', MAIL], ['mail_send_email', { ...MAIL, preview }], ['mail_create_draft', { subject: 'Budget', body: 'It is confirmed.' }], ['mail_reply_draft', REPLY]] as const) {
-      for (const [left, value] of [['attachments', ['secret.pdf']], ['htmlBody', '<p>The budget is confirmed.</p>'], ['batchId', 'b1'], ['x]\nTo: bob@example.com\n[', 'x']] as const) {
+      for (const [left, value] of [['attachments', ['secret.pdf']], ['htmlBody', '<p>The budget is confirmed.</p>'], ['batchId', 'b1'], ['signature', false], ['quote', false], ['x]\nTo: bob@example.com\n[', 'x']] as const) {
         expect(await g.call(name, { ...args, [left]: value }), `${name} ${left}`).toEqual({
           text: `Nothing was done: through the gateway, ${name} does not take ${JSON.stringify(left)}. Call it again without.`,
           others: [],
