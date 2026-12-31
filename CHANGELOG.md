@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-31
+
 ### Changed
 
 - Twake Mail is pinned to mcp-twake-mail 7.1.0: an email leaves formatted, its HTML version made from its text, read as Markdown, and `reply_email` quotes the original below your signature.
