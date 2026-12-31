@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
 ### Changed
 
 - Twake Mail is pinned to mcp-twake-mail 7.2.0. A draft opens in Twake Mail as if it had been written there: its empty lines stay, and its signature and quote are the ones its composer knows. `add_label` and `remove_label` take the labels of Twake Mail, by name, and the tools that read give the labels of each email. An answer to an email that no longer exists says that it may have been deleted.
