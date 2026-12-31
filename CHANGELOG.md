@@ -4,9 +4,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-31
+
+### Security
+
+- Twake Mail is pinned to mcp-twake-mail 7.3.1. Someone could write an email that, once quoted in your answer, covered it for the people who receive it, through the gateway too: the original now stays in its quote. The approval of an email shows its HTML version too, as text, when it does not say what the plain text says: an agent could have one text approved and send another. The gateway refuses such an HTML version already. A name or a subject can no longer add lines to an approval.
+
 ### Fixed
 
 - Once your Twake session is over, your identity provider is asked for a new token every 30 seconds at most, whatever the number of servers and agents (#78). Each server asked again at each call, one after the other, with a refresh token already refused. The same goes for Twake Drive and Twake Chat. A new sign-in counts at once.
+- Twake Calendar is pinned to mcp-twake-dav 5.2.6. An agent no longer asks who to invite, nor for a confirmation, before it calls `create_event`: it invites only the people you name, and you still approve the exact event. One that ran while you were away stopped at the question, with nothing to approve.
 
 ## [0.15.0] - 2026-12-31
 
