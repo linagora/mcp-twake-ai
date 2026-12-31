@@ -59,8 +59,14 @@ describe('loginOidc', () => {
     });
     expect(await loadConfig(d.paths)).toEqual(config);
     expect(await d.vault.get(OIDC_REFRESH_KEY)).toMatch(/^refresh-/);
-    expect(await readCachedToken(d.paths, 'oidc')).toEqual({ accessToken: expect.stringMatching(/^access-/), expiresAt: 1_000_300 });
     expect(d.lines.join('\n')).toContain(`${idp.url}/authorize?`);
+  });
+
+  it('caches neither the token of the sign-in, which ends with the browser session, nor the one of before', async () => {
+    const d = await deps();
+    await writeCachedToken(d.paths, 'oidc', { accessToken: 'before', expiresAt: 9_000_000_000 });
+    await loginOidc({ email: 'alice@example.com', environment, client, mode: 'browser', ports: [0] }, d);
+    expect(await readCachedToken(d.paths, 'oidc')).toBeUndefined();
   });
 
   it('still prints the URL to open when the browser cannot be opened', async () => {

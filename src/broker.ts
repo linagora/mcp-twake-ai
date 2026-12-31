@@ -2,9 +2,10 @@ import type { TwakeAiConfig } from './config.js';
 import { refreshCozy } from './cozy.js';
 import { TwakeAiError } from './errors.js';
 import { COZY_GRANT, COZY_KEYS, matrixGrant, matrixKey, NEVER_EXPIRES, OIDC_GRANT, OIDC_REFRESH_KEY } from './grants.js';
+import { HttpError } from './http.js';
 import { withLock } from './lock.js';
 import { refreshMatrix } from './matrix.js';
-import { refreshTokens, type OidcHttp } from './oidc.js';
+import { fetchUserinfo, refreshTokens, type OidcHttp } from './oidc.js';
 import type { AppPaths } from './paths.js';
 import { readCachedToken, writeCachedToken, type CachedToken } from './token-cache.js';
 import type { Vault } from './vault.js';
@@ -19,8 +20,11 @@ export function isServiceId(value: string): value is ServiceId {
 /** A token handed to an MCP server stays valid at least this long. */
 export const EXPIRY_MARGIN_S = 60;
 
-/** An MCP server asks again at least every hour, so a long-lived token that was revoked is noticed. */
+/** An MCP server asks again at least every hour: a long-lived token of the Twake session that was revoked is noticed then (isRefusedByIdp). */
 export const MAX_ADVERTISED_TTL_S = 3600;
+
+/** An identity provider that does not answer holds a cached token back no longer than this. */
+const USERINFO_TIMEOUT_MS = 3_000;
 
 /** What `mcp-twake-ai token` prints: the format every Twake.ai MCP server reads from *_TOKEN_COMMAND. */
 export interface TokenOutput {
@@ -57,14 +61,14 @@ function advertise(token: CachedToken, d: BrokerDeps): TokenOutput {
 }
 
 /** The cached token of a grant, or one renewal shared by every process waiting on the grant's lock. */
-async function cachedOrRenewed(d: BrokerDeps, grant: string, renew: () => Promise<CachedToken>): Promise<CachedToken> {
+async function cachedOrRenewed(d: BrokerDeps, grant: string, renew: () => Promise<CachedToken>, isRefused: (token: CachedToken) => Promise<boolean> = async () => false): Promise<CachedToken> {
   const fresh = (token: CachedToken | undefined): token is CachedToken => token !== undefined && token.expiresAt - EXPIRY_MARGIN_S > d.now();
   const cached = await readCachedToken(d.paths, grant);
-  if (fresh(cached)) return cached;
+  if (fresh(cached) && !(await isRefused(cached))) return cached;
   return withLock(d.paths.locksDir, grant, async () => {
     // another process may have renewed while we waited for the lock
     const again = await readCachedToken(d.paths, grant);
-    if (fresh(again)) return again;
+    if (fresh(again) && again.accessToken !== cached?.accessToken) return again;
     const token = await renew();
     await writeCachedToken(d.paths, grant, token);
     return token;
@@ -80,7 +84,17 @@ function oidcAccessToken(d: BrokerDeps): Promise<CachedToken> {
     // the new refresh token first: once the IdP has rotated it, the old one is spent
     if (tokens.refreshToken && tokens.refreshToken !== refreshToken) await d.vault.set(OIDC_REFRESH_KEY, tokens.refreshToken);
     return { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt };
-  });
+  }, (token) => isRefusedByIdp(d, token));
+}
+
+/** Whether the identity provider refuses a token before its end, as when the session it came from is over. No answer is not a refusal. */
+async function isRefusedByIdp(d: BrokerDeps, token: CachedToken): Promise<boolean> {
+  try {
+    await fetchUserinfo(d.config.environment.oidc, token.accessToken, { ...d.http, timeoutMs: USERINFO_TIMEOUT_MS });
+    return false;
+  } catch (error) {
+    return error instanceof HttpError && error.status === 401;
+  }
 }
 
 function cozyAccessToken(d: BrokerDeps): Promise<CachedToken> {
