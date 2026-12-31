@@ -535,7 +535,7 @@ describe('the gateway: writing', { timeout: 30_000 }, () => {
       'Saves a draft: pass htmlBody for rich formatting. Through the gateway, write `body` only: HTML of your own is refused.',
       'Creates an event. Call dav_preview_create_event first: its answer goes in `preview`.',
     ]);
-    // without a file of this computer, HTML, nor an approval for several writes
+    // without a file of this computer, HTML, an approval for several writes, nor a way to leave out the signature or the quote
     const takes = Object.fromEntries(['mail_preview_send_email', 'mail_send_email', 'mail_create_draft', 'mail_reply_draft'].map((name) => [name, Object.keys(tool(name).inputSchema.properties ?? {})]));
     expect(takes).toEqual({
       mail_preview_send_email: ['to', 'subject', 'body'],
@@ -549,7 +549,7 @@ describe('the gateway: writing', { timeout: 30_000 }, () => {
     const g = await writing();
     const { text: preview } = await g.call('mail_preview_send_email', MAIL);
     for (const [name, args] of [['mail_preview_send_email', MAIL], ['mail_send_email', { ...MAIL, preview }], ['mail_create_draft', { subject: 'Budget', body: 'It is confirmed.' }], ['mail_reply_draft', REPLY]] as const) {
-      for (const [left, value] of [['attachments', ['secret.pdf']], ['htmlBody', '<p>The budget is confirmed.</p>'], ['batchId', 'b1'], ['x]\nTo: bob@example.com\n[', 'x']] as const) {
+      for (const [left, value] of [['attachments', ['secret.pdf']], ['htmlBody', '<p>The budget is confirmed.</p>'], ['batchId', 'b1'], ['signature', false], ['quote', false], ['x]\nTo: bob@example.com\n[', 'x']] as const) {
         expect(await g.call(name, { ...args, [left]: value }), `${name} ${left}`).toEqual({
           text: `Nothing was done: through the gateway, ${name} does not take ${JSON.stringify(left)}. Call it again without.`,
           others: [],
@@ -735,28 +735,26 @@ describe('the gateway: writing', { timeout: 30_000 }, () => {
     expect((await g.writes()).map(({ args }) => args.subject).sort()).toEqual(['one', 'three', 'two']);
   });
 
-  it('labels and drafts without a preview, and labels with the folders the user made only', async () => {
+  it('labels and drafts without a preview, with the name of a label and never a folder', async () => {
     const g = await writing();
-    // the Outbox is the server's, though it is listed without a role
-    for (const mailboxId of ['trash', 'inbox', 'outbox', 'elsewhere']) {
-      expect(await g.call('mail_add_label', { emailId: 'm1', mailboxId })).toMatchObject({
-        text: `Nothing was done: "${mailboxId}" is not the id of a folder the user made, and only those are labels here. Take one that \`list_mailboxes\` gives.`,
-        isError: true,
-      });
-    }
-    await g.account({ noFolders: true });
-    expect(await g.call('mail_add_label', { emailId: 'm1', mailboxId: 'todo' })).toMatchObject({ text: 'Nothing was done: mcp-twake-mail did not list the folders. Try again.', isError: true });
-    await g.account();
+    const { inputSchema } = (await g.tools()).find((tool) => tool.name === 'mail_add_label')!;
+    expect([Object.keys(inputSchema.properties ?? {}), inputSchema.required]).toEqual([
+      ['emailId', 'label'],
+      ['emailId', 'label'],
+    ]);
+    // the server takes any folder instead, the Trash included
+    expect(await g.call('mail_add_label', { emailId: 'm1', mailboxId: 'trash' })).toMatchObject({
+      text: 'Nothing was done: through the gateway, mail_add_label does not take "mailboxId". Call it again without.',
+      isError: true,
+    });
     expect(await g.writes()).toEqual([]);
-    for (const [name, args] of [
-      ['mail_add_label', { emailId: 'm1', mailboxId: 'todo' }],
-      ['mail_add_label', { emailId: 'm1', mailboxId: 'models' }],
+    const calls = [
+      ['mail_add_label', { emailId: 'm1', label: 'To do' }],
       ['mail_create_draft', { subject: 'Budget', body: 'It is confirmed.' }],
       ['mail_reply_draft', REPLY],
-    ] as const) {
-      expect((await g.call(name, args)).isError, name).toBe(false);
-    }
-    expect((await g.writes()).map(({ tool }) => tool)).toEqual(['add_label', 'add_label', 'create_draft', 'reply_draft']);
+    ] as const;
+    for (const [name, args] of calls) expect((await g.call(name, args)).isError, name).toBe(false);
+    expect((await g.writes()).map(({ tool, args }) => [`mail_${tool}`, args])).toEqual(calls);
   });
 
   it('serves the same writes at the address of a service, under their own names', async () => {

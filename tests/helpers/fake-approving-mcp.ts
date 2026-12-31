@@ -52,24 +52,19 @@ async function gated(tool, mode, lines, args) {
   return text(tool + ' done');
 }
 const mail = (tool, lines, args) => gated(tool, process.env.JMAP_APPROVAL, lines, args);
-const body = { body: z.string().optional(), htmlBody: z.string().optional(), attachments: z.array(z.string()).optional(), batchId: z.string().optional() };
+const body = { body: z.string().optional(), htmlBody: z.string().optional(), attachments: z.array(z.string()).optional(), batchId: z.string().optional(), signature: z.boolean().optional(), quote: z.boolean().optional() };
 /** The text as the question shows it: its beginning, when it is long. */
 const shown = (value = '') => 'Text: ' + (value.length > 3000 ? value.slice(0, 3000) + '… (+' + (value.length - 3000) + ')' : value);
 
 mcp.registerTool('get_email', { annotations: READS }, async () => text(account().asksToRead ? await ask('Read it?') : 'an e-mail'));
-mcp.registerTool('list_mailboxes', { annotations: READS }, async () => {
-  if (account().noFolders) return text('The mail server does not answer.', true);
-  const folder = (id, name, role = null, parentId = null) => ({ id, name, role, parentId });
-  // as mcp-twake-mail 7.0.0 gives them: the server's own Outbox has no role
-  return text(JSON.stringify([folder('inbox', 'INBOX', 'inbox'), folder('trash', 'Trash', 'trash'), folder('outbox', 'Outbox'), folder('todo', 'To do'), folder('models', 'Templates', null, 'todo')]));
-});
+mcp.registerTool('list_mailboxes', { annotations: READS }, async () => text('[]'));
 mcp.registerTool('send_email', { description: 'Sends an e-mail.', inputSchema: { to: z.array(z.string()), subject: z.string(), ...body }, annotations: WRITES }, async (args) => {
   if (args.to.length === 0) return text('No recipient.', true);
   return mail('send_email', ['Twake Mail: Send an e-mail', 'To: ' + args.to.join(', '), 'Subject: ' + args.subject, shown(args.body)], args);
 });
 mcp.registerTool('reply_email', { description: 'Answers an e-mail.', inputSchema: { originalEmailId: z.string(), ...body }, annotations: WRITES }, async (args) =>
   mail('reply_email', ['Twake Mail: Send a reply', 'From: Jane DOE <jdoe@example.com>', 'To: ' + account().replyTo, 'Subject: Re: Budget', shown(args.body)], args));
-mcp.registerTool('add_label', { inputSchema: { emailId: z.string(), mailboxId: z.string() }, annotations: WRITES }, async (args) => mail('add_label', ['Twake Mail: Add a label'], args));
+mcp.registerTool('add_label', { inputSchema: { emailId: z.string(), label: z.string().optional(), mailboxId: z.string().optional() }, annotations: WRITES }, async (args) => mail('add_label', ['Twake Mail: Add a label'], args));
 mcp.registerTool('create_draft', { description: 'Saves a draft: pass htmlBody for rich formatting.', inputSchema: { subject: z.string(), ...body }, annotations: WRITES }, async (args) => mail('create_draft', ['Twake Mail: Create a draft'], args));
 mcp.registerTool('reply_draft', { inputSchema: { originalEmailId: z.string(), ...body }, annotations: WRITES }, async (args) => mail('reply_draft', ['Twake Mail: Create a reply draft'], args));
 mcp.registerTool('delete_email', { inputSchema: { emailId: z.string() }, annotations: { readOnlyHint: false, destructiveHint: true } }, async (args) => mail('delete_email', ['Twake Mail: Move to the trash'], args));
@@ -93,8 +88,6 @@ export interface FakeAccount {
   asksTwice?: boolean;
   /** the server asks before it reads, and answers what it was told */
   asksToRead?: boolean;
-  /** the server cannot list the folders */
-  noFolders?: boolean;
   /** the server stops right after its next write, before it answers */
   diesOnce?: boolean;
 }

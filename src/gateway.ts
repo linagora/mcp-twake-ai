@@ -32,7 +32,7 @@ import { CATALOG } from './catalog.js';
 import type { Endpoint } from './endpoint.js';
 import { TwakeAiError } from './errors.js';
 import { EVERY_SERVICE, GATEWAY_AUDIENCE, GATEWAY_SCOPES, isClientId, mayWriteTo, type GatewayClient, type GatewayClients } from './gateway-clients.js';
-import { GATEWAY_WRITES, gatewayApproval, gatewayWrite, isOwnFolder, previewName, previewText, samePreview, servedTools, type Folder, type GatewayWrite } from './gateway-writes.js';
+import { GATEWAY_WRITES, gatewayApproval, gatewayWrite, previewName, previewText, samePreview, servedTools, type GatewayWrite } from './gateway-writes.js';
 import { requireSecureUrl } from './http.js';
 import { fetchOidcMetadata } from './oidc.js';
 import { provenFetch } from './proof.js';
@@ -329,14 +329,6 @@ class Upstream {
   private async writeNow({ tool, how, stands }: WriteCall, args: Record<string, unknown>, preview: string): Promise<CallToolResult> {
     const client = await this.connect();
     const server = CATALOG[this.service].name;
-    // the server takes any folder as a label, the Trash included
-    if (tool === 'add_label') {
-      const folders = await this.folders(client);
-      if (!folders) return notDone(`${server} did not list the folders. Try again.`);
-      if (!folders.some((folder) => folder.id === args.mailboxId && isOwnFolder(folder))) {
-        return notDone(`${JSON.stringify(args.mailboxId)} is not the id of a folder the user made, and only those are labels here. Take one that \`list_mailboxes\` gives.`);
-      }
-    }
     const stopped = () => notDone('while it waited, this call was cancelled, or its client lost the right to write.');
     if (!(await stands())) return stopped();
     let question: string | undefined;
@@ -358,16 +350,6 @@ class Upstream {
       if (error instanceof McpError && error.code === Number(ErrorCode.RequestTimeout)) await this.close();
       const why = (error as Error).message;
       return how !== 'direct' && !accepted ? notDone(`${server} did not answer (${why}). Try again.`) : perhapsDone(`${server} did not say so (${why})`);
-    }
-  }
-
-  /** The folders of the user's email, as its server lists them; undefined when it does not. */
-  private async folders(client: Client): Promise<Folder[] | undefined> {
-    try {
-      const { content, isError } = await this.run(client, 'list_mailboxes', {});
-      return isError || content[0]?.type !== 'text' ? undefined : (JSON.parse(content[0].text) as Folder[]);
-    } catch {
-      return undefined;
     }
   }
 
