@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Changed
 
 - Twake Mail is pinned to mcp-twake-mail 7.3.0. Without a signature file (`JMAP_SIGNATURE_PATH`), an email carries the signature you set in Twake Mail, where it had none; a change there goes in the next one. An email leaves from the default identity of Twake Mail: an account with several addresses, or a team mailbox, could write from another one.
