@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 
 - Once your Twake session is over, your identity provider is asked for a new token every 30 seconds at most, whatever the number of servers and agents (#78). Each server asked again at each call, one after the other, with a refresh token already refused. The same goes for Twake Drive and Twake Chat. A new sign-in counts at once.
+- Twake Calendar is pinned to mcp-twake-dav 5.2.6. An agent no longer asks who to invite, nor for a confirmation, before it calls `create_event`: it invites only the people you name, and you still approve the exact event. One that ran while you were away stopped at the question, with nothing to approve.
 
 ## [0.15.0] - 2026-12-31
 
