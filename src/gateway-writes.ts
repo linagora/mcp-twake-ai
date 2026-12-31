@@ -56,10 +56,14 @@ export function gatewayWrite(service: ServiceId, name: string): GatewayWrite | u
 
 /**
  * What the tools that write do not take through the gateway: a file of this computer; HTML, so that an email is made from
- * the very text the user approves; a batch, approved once for several writes; and what leaves the signature or the quoted
- * original out: a model did so by mistake, and a draft is saved without the user's approval.
+ * the very text the user approves; a batch, approved once for several writes; what leaves the signature or the quoted
+ * original out: a model did so by mistake, and a draft is saved without the user's approval; and a folder in place of a
+ * label, the Trash being one.
  */
-const LEFT_OUT = ['attachments', 'htmlBody', 'batchId', 'signature', 'quote'];
+const LEFT_OUT = ['attachments', 'htmlBody', 'batchId', 'signature', 'quote', 'mailboxId'];
+
+/** What a tool then needs, which its server asks for only without the above. */
+const NEEDED: Record<string, string[]> = { add_label: ['label'] };
 
 /**
  * The tools a client sees of a service, from all those its server lists: the ones annotated `readOnlyHint: true` (a tool
@@ -74,7 +78,8 @@ export function servedTools(service: ServiceId, all: Tool[], writes: boolean, pr
     if (!write) return [];
     const given = tool.inputSchema.properties ?? {};
     const properties = Object.fromEntries(Object.entries(given).filter(([name]) => !LEFT_OUT.includes(name)));
-    const inputSchema = { ...tool.inputSchema, properties };
+    const required = [...(tool.inputSchema.required ?? []), ...(NEEDED[tool.name] ?? [])];
+    const inputSchema = { ...tool.inputSchema, properties, required };
     const name = prefix + tool.name;
     // the server's own words may offer HTML
     const description = `${tool.description ?? ''}${'htmlBody' in given ? ' Through the gateway, write `body` only: HTML of your own is refused.' : ''}`.trim();
@@ -95,26 +100,12 @@ export function servedTools(service: ServiceId, all: Tool[], writes: boolean, pr
         ...tool,
         name,
         description: `${description} Call ${first} first: its answer goes in \`preview\`.`.trim(),
-        inputSchema: { ...inputSchema, properties: { ...properties, preview }, required: [...(tool.inputSchema.required ?? []), 'preview'] },
+        inputSchema: { ...inputSchema, properties: { ...properties, preview }, required: [...required, 'preview'] },
       },
     ];
   });
   return [...reading, ...writing];
 }
-
-/** What the gateway reads of a folder, among those `list_mailboxes` gives. */
-export interface Folder {
-  id: string;
-  name: string;
-  parentId?: string | null;
-  role?: string | null;
-}
-
-/** Folders of the mail server itself (Apache James) whose role mcp-twake-mail 7.0.0 does not say, as if the user made them. */
-const SYSTEM_FOLDERS = ['Outbox', 'Templates', 'Restored-Messages'];
-
-/** Whether the user made this folder. */
-export const isOwnFolder = ({ name, parentId, role }: Folder): boolean => !role && !(!parentId && SYSTEM_FOLDERS.includes(name));
 
 /** From this length, a text of the call is named in its preview, not repeated: the call shows it in full. */
 const LONG_TEXT = 80;
