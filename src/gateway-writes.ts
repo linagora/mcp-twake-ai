@@ -168,10 +168,11 @@ function shownIn(text: string, value: string): { at: number; length: number; mor
 }
 
 /**
- * Whether a call gives back this preview: spaces and line ends aside, which a client may lay out its own way, but with no
- * long blank, which the preview never has.
+ * Whether a call gives back this preview: spaces and line ends aside, which a client may lay out its own way. A longer
+ * one is not it: the user reads it in the call, where the blanks added to it could push a line out of their sight.
  */
 export function samePreview(preview: string, given: string): boolean {
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-  return flat(preview) === flat(given) && withPlainLines(given).search(LONG_BLANK) === -1;
+  const lines = withPlainLines(given).split('\n').map((line) => line.trimEnd());
+  return flat(preview) === flat(given) && lines.join('\n').length <= preview.length;
 }

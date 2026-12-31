@@ -44,6 +44,8 @@ describe('previewText', () => {
     expect(previewText(`Twake Mail: Send a reply\r\nTo: ${name}<bob@example.com>\r\nSubject: Re: Budget`, {})).toBe(
       'Twake Mail: Send a reply\nTo: Bob\u{fffd}\u{fffd}[2K\n\u{fffd}\n\n<bob@example.com>\nSubject: Re: Budget',
     );
+    // one empty line at most, even when the blank is short
+    expect(previewText('To: Bob\n \n\n  <bob@example.com>', {})).toBe('To: Bob\n\n  <bob@example.com>');
     // what emoji are made with is no such character
     const title = 'Title: \u{1f469}\u{200d}\u{1f4bb} \u{2764}\u{fe0f}\n  Bob\n\n  Alice';
     expect(previewText(title, {})).toBe(title);
@@ -75,15 +77,16 @@ describe('mayWriteTo', () => {
 
 describe('samePreview', () => {
   it('sets aside spaces and line ends, and nothing else', () => {
-    expect(samePreview('To: Bob\nSubject: Budget', ' To: Bob  Subject: Budget\r\n')).toBe(true);
+    expect(samePreview('To: Bob\nSubject: Budget', ' To: Bob Subject: Budget\r\n')).toBe(true);
     expect(samePreview('To: Bob', 'To: bob')).toBe(false);
     expect(samePreview('To: Bob', 'To: Bob, Alice')).toBe(false);
   });
 
   it('refuses blanks that would push a line out of the sight of the user', () => {
     const preview = 'To: Bob\nBcc: Alice\nSubject: Budget';
-    for (const blank of ['\r\n', '  \n', '\r\n\r\n']) expect(samePreview(preview, preview.replaceAll('\n', blank))).toBe(true);
-    for (const blank of ['\n'.repeat(3), '\r\n \r\n\t\r\n', '\u{a0}'.repeat(400)]) expect(samePreview(preview, preview.replace('\n', blank))).toBe(false);
+    // no line further down than in the preview
+    for (const blank of ['\r\n', '  \n', ' ']) expect(samePreview(preview, preview.replaceAll('\n', blank)), JSON.stringify(blank)).toBe(true);
+    for (const blank of ['\n\n', '\r\n \r\n', '\n  ', '\u{a0}'.repeat(400)]) expect(samePreview(preview, preview.replaceAll('\n', blank)), JSON.stringify(blank)).toBe(false);
   });
 
   it('takes back any preview as it was given', () => {
