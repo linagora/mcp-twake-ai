@@ -7,6 +7,8 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 export interface FakeIdp {
   url: string;
   refreshCount: number;
+  /** the path of each request received */
+  requests: string[];
   revoked: string[];
   /** device flow: polls answered `authorization_pending` before the user "approves" */
   devicePendingPolls: number;
@@ -69,6 +71,7 @@ export async function startFakeIdp(): Promise<FakeIdp> {
   const idp: FakeIdp = {
     url: '',
     refreshCount: 0,
+    requests: [],
     revoked: [],
     devicePendingPolls: 1,
     deviceSlowDownFirst: false,
@@ -122,6 +125,7 @@ export async function startFakeIdp(): Promise<FakeIdp> {
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', idp.url);
+    idp.requests.push(url.pathname);
     const form = req.method === 'POST' ? new URLSearchParams(await readBody(req)) : new URLSearchParams();
     const json = (status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
