@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.16.0] - 2027-01-01
+
+### Changed
+
+- Twake Mail is pinned to mcp-twake-mail 7.4.0. A new tool, `get_attachment_files` (`mail_get_attachment_files` through the gateway), gives your client the files attached to an email, 5 MiB at most in one answer, and tells the model their names, types and sizes. An agent can then read a CV, when its client keeps such files, as Claude Code does. The tool only reads, so there is nothing to approve, and every client that may use Twake Mail through the gateway gets it.
+
 ## [0.15.1] - 2026-12-31
 
 ### Security
