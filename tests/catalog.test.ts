@@ -45,12 +45,12 @@ const cmd = (service: string, agent?: string) => `'/usr/bin/node' '/opt/twake-ai
 describe('catalog', () => {
   it('pins the six MCP servers', () => {
     expect(Object.fromEntries(Object.entries(CATALOG).map(([service, pkg]) => [service, `${pkg.name}@${pkg.version}`]))).toEqual({
-      mail: 'mcp-twake-mail@7.4.0',
-      dav: 'mcp-twake-dav@5.2.7',
-      drive: 'mcp-twake-drive@0.5.2',
-      chat: 'mcp-twake-chat@0.10.1',
-      space: 'mcp-twake-space@0.3.1',
-      project: 'mcp-twake-project@0.3.1',
+      mail: 'mcp-twake-mail@7.5.0',
+      dav: 'mcp-twake-dav@5.3.0',
+      drive: 'mcp-twake-drive@0.6.0',
+      chat: 'mcp-twake-chat@0.11.0',
+      space: 'mcp-twake-space@0.4.0',
+      project: 'mcp-twake-project@0.4.0',
     });
     expect(entryName('mail')).toBe('twake-mail');
     expect(hermesEntryName('project')).toBe('twake_project');
@@ -182,6 +182,18 @@ describe('serviceEnv', () => {
     expect(serviceEnv('mail', 'hermes', ctx).JMAP_APPROVAL_TIMEOUT_MS).toBe('330000');
     expect(serviceEnv('chat', 'hermes', ctx).MATRIX_APPROVAL_TIMEOUT_MS).toBe('330000');
     expect(serviceEnv('mail', 'claude-code', ctx).JMAP_APPROVAL_TIMEOUT_MS).toBeUndefined();
+  });
+
+  it('lets Twake Drive and Twake Chat give larger files through the gateway than to an agent, unless the user set the limit', () => {
+    const limits = (agent: string, env?: TwakeAiConfig['env']) => {
+      const device = { userId: '@jdoe:linagora.com', deviceId: 'DEVICE1' };
+      const signedIn = { ...ctx, config: { ...config, chat: { [agent]: device }, env } };
+      return [serviceEnv('drive', agent, signedIn).TWAKE_DRIVE_MAX_FILE_MIB, serviceEnv('chat', agent, signedIn).MATRIX_MAX_FILE_MIB];
+    };
+    expect(limits(GATEWAY_AGENT)).toEqual(['20', '20']);
+    for (const agent of ['claude-code', 'hermes', 'cli']) expect(limits(agent), agent).toEqual([undefined, undefined]);
+    expect(limits(GATEWAY_AGENT, { drive: { TWAKE_DRIVE_MAX_FILE_MIB: '2' }, chat: { MATRIX_MAX_FILE_MIB: '3' } })).toEqual(['2', '3']);
+    expect(serviceEnv('mail', GATEWAY_AGENT, ctx)).not.toHaveProperty('JMAP_MAX_FILE_MIB');
   });
 
   it('says what is missing', () => {

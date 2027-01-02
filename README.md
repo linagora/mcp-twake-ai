@@ -24,7 +24,7 @@ You type your email address and sign in once at your Twake.ai identity provider.
 It also gives you:
 
 - **The servers' command line, with your sign-in**: `mcp-twake-ai call <service> <tool>` and `mcp-twake-ai tools <service>` run the tools of the servers you installed from a terminal or a script. A write you type in a terminal is approved without a question (`--i` asks first); a write started by an agent is refused, since agents write through their MCP tools, which ask you; without a terminal (cron), a write needs `--yes --as <name>`, for a name you allowed once in a terminal with `mcp-twake-ai allow-unattended <name>` (see [From the command line](#from-the-command-line-tools-and-call)).
-- **One approval for a series of writes**: `setup` installs the `twake-batch-approval` skill for Claude Code and Hermes. Before several writes, the agent asks you once for the exact list with the servers' `approve_batch`, then makes each listed call without another question, once, within 15 minutes; anything not in the list asks as usual (see [Use it from Claude Code](#use-it-from-claude-code)).
+- **One approval for a series of writes**: `setup` installs the `twake-batch-approval` skill for Claude Code and Hermes. For three writes or more, the agent asks you once for the exact list with the servers' `approve_batch`; in Claude Code, each action of the list has its own yes or no. It then makes each approved call without another question, once, within 15 minutes; anything else asks as usual (see [Use it from Claude Code](#use-it-from-claude-code)).
 - **One Twake Chat server per agent**: every client of an agent (two Claude Code windows, the Hermes gateway, `mcp-twake-ai call chat`) joins the Chat server the first one started, so they use Chat at the same time on one device; it stops after 10 minutes without a client (see [One Twake Chat server per agent](#check-sign-out-uninstall)).
 
 ## Part of Twake.ai
@@ -120,7 +120,7 @@ More to try:
 - "Which tasks are due this week in the Website project?"
 - "Post the meeting notes in the #team room."
 
-`setup` also installs the `twake-batch-approval` skill (in `~/.claude/skills/`, and in Hermes' `skills/` folder): before a series of writes (several tasks, uploads, drafts…), the agent proposes one approval for the exact list (`approve_batch`), then makes each call without another question; anything not in the list asks as usual. `uninstall` removes it, unless you changed it.
+`setup` also installs the `twake-batch-approval` skill (in `~/.claude/skills/`, and in Hermes' `skills/` folder): for three writes or more (several tasks, uploads, drafts…), the agent has you approve the exact list once (`approve_batch`), then makes each approved call without another question; anything else asks as usual. `uninstall` removes it, unless you changed it.
 
 ## Commands
 
@@ -245,6 +245,8 @@ mcp-twake-ai gateway allow cedar --services mail,dav,project
 ```
 
 One address, `/mcp`, serves every service the client may use: one server to add, one sign-in. Its tools are named after their service, `mail_search_emails` or `chat_get_unread`. The gateway starts each server once to learn its tools, then lists them from memory: a server left idle stays stopped until a call needs it. When the servers were updated meanwhile, their new tools are listed from the next call to their service, or once the gateway has started again. A service that cannot be reached, or that takes more than 15 s to start, does not hold the others back: its tools are missing from the list until it answers, and the journal says why. Each service also has an address of its own, where its tools keep their names: `/mail`, `/dav`, `/drive`, `/chat`, `/space`, `/project`.
+
+Twake Drive (`get_file`) and Twake Chat (`get_attachment_file`) give a file of up to 20 MiB through the gateway, and of up to 5 MiB to your agents, since a client disconnects from a server that sends it more than it takes at once: 10 MiB for a client made with the MCP SDK that did not raise this limit itself (a file of about 7.5 MiB), 16 MiB for Claude Code 2.1 (about 12 MiB). `--env drive.TWAKE_DRIVE_MAX_FILE_MIB=10` and `--env chat.MATRIX_MAX_FILE_MIB=10` set another limit, from 1 to 20, for the agents and the gateway alike; they are given to `setup` and forgotten as [the ones of Twake Calendar](#your-calendars-or-the-ones-shared-with-you-too).
 
 `gateway install` makes the gateway a service of your account, without administrator rights: a LaunchAgent on macOS, a unit of `systemd --user` on Linux, a value of your Run key on Windows. At each login it starts a supervisor, which starts the gateway again after a crash (after 1 s, then twice as long each time, up to a minute). `gateway stop` stops it until the next login or `gateway start`, and `gateway uninstall` removes the service. The supervisor and the gateway write to `~/.local/state/twake-ai/gateway.log` (on Linux: `journalctl --user -u mcp-twake-ai-gateway`). On Windows, a console opens for a moment at login, while `gateway start` starts the supervisor without a window; the Run key carries no environment, so set `TWAKE_AI_HOME` for your account (`setx`) if you use it. Without the service, `gateway serve` runs the gateway in your terminal.
 

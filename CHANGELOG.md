@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-02
+
+### Added
+
+- Your client can read a file of Twake Drive, or one sent in Twake Chat: a PDF, an Office document, an image. Two new tools give it whole, `get_file` (mcp-twake-drive 0.6.0) and `get_attachment_file` (mcp-twake-chat 0.11.0), named `drive_get_file` and `chat_get_attachment_file` through the gateway. They only read, so there is nothing to approve, and every client that may use these services through the gateway gets them.
+- In Claude Code, a request for your approval shows all that will be done, where it showed four lines, and each action of a series has its own yes or no. Agents are told to have a series of three writes or more approved at once. This comes with mcp-twake-mail 7.5.0, mcp-twake-dav 5.3.0, mcp-twake-space 0.4.0, mcp-twake-project 0.4.0 and the two above.
+
+### Changed
+
+- Twake Drive and Twake Chat give a file of up to 20 MiB through the gateway (`TWAKE_DRIVE_MAX_FILE_MIB`, `MATRIX_MAX_FILE_MIB`); your agents keep the servers' own limit, 5 MiB. The gateway reads an answer of up to 32 MiB from a server it starts: past 10 MiB, the connection closed, and the server with it.
+- The `twake-batch-approval` skill sends the agent straight to `approve_batch`. It had the agent ask you in the conversation first, then the server asked for the same list: you answered twice.
+
 ## [0.16.1] - 2027-01-02
 
 ### Security

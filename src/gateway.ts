@@ -27,6 +27,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { AnswerBuffer } from './answer-buffer.js';
 import { isServiceId, SERVICE_IDS, type ServiceId } from './broker.js';
 import { CATALOG } from './catalog.js';
 import type { Endpoint } from './endpoint.js';
@@ -39,6 +40,12 @@ import { provenFetch } from './proof.js';
 
 const ALGORITHMS = ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'ES512', 'EdDSA'];
 const MAX_BODY = 4 * 1024 * 1024;
+/**
+ * The longest answer read from a server the gateway starts: a file of 20 MiB (GATEWAY_MAX_FILE_MIB) takes 27 in base64.
+ * Past the SDK's own limit, 10 MiB, the connection closes, and the server with it. The shared Chat server answers over
+ * HTTP, where the SDK has no limit.
+ */
+const MAX_ANSWER = 32 * 1024 * 1024;
 
 // --- the tokens ---
 
@@ -163,6 +170,8 @@ class Upstream {
 
   private stdio({ command, args, env }: UpstreamCommand): StdioClientTransport {
     const transport = new StdioClientTransport({ command, args, env: { ...env, ...gatewayApproval(this.service) }, stderr: 'pipe' });
+    // the SDK gives no other way to choose its buffer; its version is pinned, and the build fails once this part is gone
+    transport['_readBuffer'] = new AnswerBuffer(MAX_ANSWER);
     // keep the end of what the server says, for an error; never let its pipe fill up
     transport.stderr?.on('data', (chunk: Buffer) => (this.stderr = (this.stderr + chunk.toString()).slice(-2_000)));
     return transport;

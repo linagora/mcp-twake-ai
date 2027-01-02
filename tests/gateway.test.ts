@@ -14,6 +14,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ServiceId } from '../src/broker.js';
+import { GATEWAY_MAX_FILE_MIB } from '../src/catalog.js';
 import { saveConfig } from '../src/config.js';
 import { TwakeAiError } from '../src/errors.js';
 import { checkToken, issuerKeys, startGateway, type GatewayOptions } from '../src/gateway.js';
@@ -42,8 +43,15 @@ mcp.registerTool('read_me', { description: 'reads', annotations: { readOnlyHint:
 mcp.registerTool('write_me', { description: 'writes', annotations: { readOnlyHint: false } }, write);
 mcp.registerTool('no_hint', { description: 'says nothing of what it does' }, write);
 if (existsSync(process.env.FAKE_NEWER)) mcp.registerTool('read_more', { description: 'a newer version', annotations: { readOnlyHint: true } }, async () => text({ read: true }));
+if (process.env.FAKE_FILE) mcp.registerTool('get_file', { description: 'gives a file of this many bytes', annotations: { readOnlyHint: true } }, async () => ({
+  content: [{ type: 'resource', resource: { uri: 'twake-drive://files/1/talk.pptx', blob: Buffer.alloc(Number(process.env.FAKE_FILE)).toString('base64') } }],
+}));
 await mcp.connect(new StdioServerTransport());
 `;
+
+/** The largest file Twake Drive and Twake Chat give through the gateway, in bytes. */
+const LARGEST_FILE = Number(GATEWAY_MAX_FILE_MIB) * 1024 * 1024;
+const fileBytes = ({ content }: { content?: unknown }) => Buffer.from((content as { resource: { blob: string } }[])[0].resource.blob, 'base64').length;
 
 const ISSUER = 'https://sso.example.com';
 const EMAIL = 'jdoe@example.com';
@@ -60,11 +68,11 @@ async function keys() {
 
 /**
  * A gateway whose servers are all the fake one. `starting` runs before each of them starts: it throws for a service
- * that cannot be reached, and takes its time for one that is slow.
+ * that cannot be reached, and takes its time for one that is slow. `env` is added to their environment.
  */
 async function gateway(
   clients: GatewayClients = { cedar: { services: ['mail'] } },
-  { starting, ...more }: Partial<GatewayOptions> & { starting?: (service: ServiceId) => void | Promise<void> } = {},
+  { starting, env, ...more }: Partial<GatewayOptions> & { starting?: (service: ServiceId) => void | Promise<void>; env?: Record<string, string> } = {},
 ) {
   const dir = await tempDir();
   const server = join(dir, 'fake.mjs');
@@ -81,7 +89,7 @@ async function gateway(
     clients: async () => clients,
     reach: async (service) => {
       await starting?.(service);
-      return { command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, FAKE_NEWER: newer, FAKE_SERVICE: service, PATH: process.env.PATH ?? '' } };
+      return { command: process.execPath, args: [server], env: { FAKE_WROTE: wrote, FAKE_NEWER: newer, FAKE_SERVICE: service, PATH: process.env.PATH ?? '', ...env } };
     },
     version: '0',
     journal: (line) => void lines.push(line),
@@ -168,6 +176,12 @@ describe('the gateway', () => {
     expect(g.lines.some((line) => line.startsWith('gateway cedar mail read_me → ok'))).toBe(true);
     // every call counts as the client's last one, refused or not
     expect(calls).toEqual(['cedar mail', 'cedar mail', 'cedar mail']);
+  });
+
+  it('passes on the largest file Twake Drive gives through it, in one answer', { timeout: 30_000 }, async () => {
+    const g = await gateway({ cedar: { services: ['drive'] } }, { env: { FAKE_FILE: String(LARGEST_FILE) } });
+    const client = await connect(`${g.url}/drive`, await g.sign());
+    expect(fileBytes(await client.callTool({ name: 'get_file', arguments: {} }))).toBe(LARGEST_FILE);
   });
 
   it('answers each call with what to do once the session has expired, without asking the server', { timeout: 30_000 }, async () => {
@@ -815,6 +829,12 @@ describe('the gateway: Twake Chat', () => {
     const client = await connect(`${g.url}/chat`, await g.sign());
     const who = await client.callTool({ name: 'whoami', arguments: {} });
     expect(JSON.parse((who.content as { text: string }[])[0].text).env.MCP_HTTP_SOCKET).toBe(sharedChatFiles(g.paths, 'gateway').socket);
+  });
+
+  it('passes on the largest file the shared Chat server gives through it, in one answer', { timeout: 30_000 }, async () => {
+    const g = await withChat({ env: { FAKE_FILE: String(LARGEST_FILE) } });
+    const client = await connect(`${g.url}/chat`, await g.sign());
+    expect(fileBytes(await client.callTool({ name: 'get_file', arguments: {} }))).toBe(LARGEST_FILE);
   });
 
   it('joins Chat at the first request that needs it, and lets it go once idle, so the shared server can stop', { timeout: 30_000 }, async () => {

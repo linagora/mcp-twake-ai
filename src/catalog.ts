@@ -17,16 +17,23 @@ export interface McpPackage {
  * These versions run *_TOKEN_COMMAND through the system shell, so they work on Windows too.
  */
 export const CATALOG: Record<ServiceId, McpPackage> = {
-  mail: { name: 'mcp-twake-mail', version: '7.4.0', approval: 'JMAP' },
-  dav: { name: 'mcp-twake-dav', version: '5.2.7', approval: 'DAV' },
-  drive: { name: 'mcp-twake-drive', version: '0.5.2', approval: 'TWAKE_DRIVE' },
-  chat: { name: 'mcp-twake-chat', version: '0.10.1', approval: 'MATRIX' },
-  space: { name: 'mcp-twake-space', version: '0.3.1', approval: 'TWAKE_SPACE' },
-  project: { name: 'mcp-twake-project', version: '0.3.1', approval: 'TWAKE_PROJECT' },
+  mail: { name: 'mcp-twake-mail', version: '7.5.0', approval: 'JMAP' },
+  dav: { name: 'mcp-twake-dav', version: '5.3.0', approval: 'DAV' },
+  drive: { name: 'mcp-twake-drive', version: '0.6.0', approval: 'TWAKE_DRIVE' },
+  chat: { name: 'mcp-twake-chat', version: '0.11.0', approval: 'MATRIX' },
+  space: { name: 'mcp-twake-space', version: '0.4.0', approval: 'TWAKE_SPACE' },
+  project: { name: 'mcp-twake-project', version: '0.4.0', approval: 'TWAKE_PROJECT' },
 };
 
 /** Hermes waits 300 s for an answer: the server waits a little longer, so that Hermes, not the server, gives up first. */
 export const HERMES_APPROVAL_TIMEOUT_MS = '330000';
+
+/**
+ * The largest file Twake Drive and Twake Chat give through the gateway, which reads answers that long (MAX_ANSWER in
+ * gateway.ts). An agent keeps their own limit, 5 MiB: the MCP SDK closes the connection to a server that sends it more
+ * than 10 MiB at once.
+ */
+export const GATEWAY_MAX_FILE_MIB = '20';
 
 export const entryName = (service: ServiceId) => `twake-${service}`;
 export const hermesEntryName = (service: ServiceId) => `twake_${service}`;
@@ -112,6 +119,7 @@ function builtinServiceEnv(service: ServiceId, agent: string, ctx: CatalogContex
   const env = config.environment;
   const common: Record<string, string> = { USER_LANGUAGE: ctx.language, USER_TIMEZONE: ctx.timezone };
   if (agent === 'hermes') common[`${CATALOG[service].approval}_APPROVAL_TIMEOUT_MS`] = HERMES_APPROVAL_TIMEOUT_MS;
+  if (agent === 'gateway' && (service === 'drive' || service === 'chat')) common[`${serviceEnvPrefix(service)}MAX_FILE_MIB`] = GATEWAY_MAX_FILE_MIB;
   const notFound = (what: string) => new TwakeAiError('unsupported', `No ${what} was found for ${env.domain}: it cannot be configured.`);
   switch (service) {
     case 'mail': {
