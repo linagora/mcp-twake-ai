@@ -109,6 +109,9 @@ function newServer() {
     text({ protocol: extra.requestInfo?.headers['mcp-protocol-version'] ?? null }),
   );
   mcp.registerTool('sessions', { description: 'how many sessions are open', annotations: { readOnlyHint: true } }, async () => text({ sessions: sessions.size }));
+  if (process.env.FAKE_FILE) mcp.registerTool('get_file', { description: 'gives a file of this many bytes', annotations: { readOnlyHint: true } }, async () => ({
+    content: [{ type: 'resource', resource: { uri: 'twake-chat://attachments/1/talk.pptx', blob: Buffer.alloc(Number(process.env.FAKE_FILE)).toString('base64') } }],
+  }));
   mcp.registerTool('pause', { description: 'stop listening for a moment, then listen again on the same port' }, async () => {
     setTimeout(() => {
       const port = socket ? 0 : http.address().port;

@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Twake Drive and Twake Chat give a file of up to 20 MiB through the gateway (`TWAKE_DRIVE_MAX_FILE_MIB`, `MATRIX_MAX_FILE_MIB`); your agents keep the servers' own limit, 5 MiB. The gateway reads an answer of up to 32 MiB from a server it starts: past 10 MiB, the connection closed, and the server with it.
+
 ## [0.16.1] - 2027-01-02
 
 ### Security
