@@ -18,11 +18,11 @@ export interface McpPackage {
  */
 export const CATALOG: Record<ServiceId, McpPackage> = {
   mail: { name: 'mcp-twake-mail', version: '7.4.0', approval: 'JMAP' },
-  dav: { name: 'mcp-twake-dav', version: '5.2.6', approval: 'DAV' },
-  drive: { name: 'mcp-twake-drive', version: '0.5.1', approval: 'TWAKE_DRIVE' },
-  chat: { name: 'mcp-twake-chat', version: '0.10.0', approval: 'MATRIX' },
-  space: { name: 'mcp-twake-space', version: '0.3.0', approval: 'TWAKE_SPACE' },
-  project: { name: 'mcp-twake-project', version: '0.3.0', approval: 'TWAKE_PROJECT' },
+  dav: { name: 'mcp-twake-dav', version: '5.2.7', approval: 'DAV' },
+  drive: { name: 'mcp-twake-drive', version: '0.5.2', approval: 'TWAKE_DRIVE' },
+  chat: { name: 'mcp-twake-chat', version: '0.10.1', approval: 'MATRIX' },
+  space: { name: 'mcp-twake-space', version: '0.3.1', approval: 'TWAKE_SPACE' },
+  project: { name: 'mcp-twake-project', version: '0.3.1', approval: 'TWAKE_PROJECT' },
 };
 
 /** Hermes waits 300 s for an answer: the server waits a little longer, so that Hermes, not the server, gives up first. */

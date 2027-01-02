@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.16.1] - 2027-01-02
+
+### Security
+
+- Twake Calendar, Drive, Chat, Space and Projects are pinned to mcp-twake-dav 5.2.7, mcp-twake-drive 0.5.2, mcp-twake-chat 0.10.1, mcp-twake-space 0.3.1 and mcp-twake-project 0.3.1. What someone else wrote, such as the title of an invitation, the name of a room or a post, can no longer add lines to an approval, and the characters that hide there or turn the text around them are told. Twake Mail does so since mcp-twake-mail 7.3.1.
+
 ## [0.16.0] - 2027-01-01
 
 ### Changed
