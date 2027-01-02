@@ -46,11 +46,11 @@ describe('catalog', () => {
   it('pins the six MCP servers', () => {
     expect(Object.fromEntries(Object.entries(CATALOG).map(([service, pkg]) => [service, `${pkg.name}@${pkg.version}`]))).toEqual({
       mail: 'mcp-twake-mail@7.4.0',
-      dav: 'mcp-twake-dav@5.2.6',
-      drive: 'mcp-twake-drive@0.5.1',
-      chat: 'mcp-twake-chat@0.10.0',
-      space: 'mcp-twake-space@0.3.0',
-      project: 'mcp-twake-project@0.3.0',
+      dav: 'mcp-twake-dav@5.2.7',
+      drive: 'mcp-twake-drive@0.5.2',
+      chat: 'mcp-twake-chat@0.10.1',
+      space: 'mcp-twake-space@0.3.1',
+      project: 'mcp-twake-project@0.3.1',
     });
     expect(entryName('mail')).toBe('twake-mail');
     expect(hermesEntryName('project')).toBe('twake_project');
