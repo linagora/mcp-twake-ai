@@ -1,17 +1,20 @@
 ---
 name: twake-batch-approval
-description: Use before making 3 or more similar writes with a Twake.ai server (several tasks in Twake Projects, several uploads to Twake Drive, several drafts, events or posts) — propose one approval for the exact list with approve_batch.
+description: Use before making 3 or more writes with a Twake.ai server (several tasks, uploads, drafts, events or posts), to have the user approve the exact list once with approve_batch.
 ---
 
 # Approving a series of Twake.ai writes at once
 
-Each Twake.ai write asks the user for approval. For a series, ask once:
+Each Twake.ai write asks the user for approval. For a series, have them approve the list once:
 
-1. **Plan the exact calls.** When you are about to make 3 or more writes with the same Twake.ai server, write down each call: the tool and its exact arguments.
-2. **Ask in the conversation.** Show the list to the user, numbered, and ask: "Do you want to approve these N actions in one go?" Never call `approve_batch` without that yes.
-3. **Call `approve_batch`** of that server with `actions: [{ tool, arguments }, …]`, the arguments exactly as you will send them. The user sees the whole list in one approval.
-4. **Make each call** with exactly those arguments plus the `batchId` you got. Each one runs without another question, once, within 15 minutes.
-5. **Never change an approved action.** If the plan changes (another title, another folder, a new step), make a new batch, or let each call ask as usual. A call not in the list, or whose target changed since, asks as usual: that is expected.
-6. **Calls that depend on earlier results** (assigning tasks you are creating, moving files you are uploading) cannot be listed before those results exist: make a first batch, then a second one with the identifiers the first returned.
-7. **Batches are per server and per session.** One batch for Projects, another for Drive; a new session needs a new batch.
-8. Mail's `batch_*` tools (`batch_move`, `batch_mark_read`…) are one action on several e-mails, not an approval batch: they ask once already.
+1. **Work out every call**: the tool and its exact arguments. Ask the user only for what you do not know (a date, a recipient). Their yes comes in the next step.
+2. **Call `approve_batch`** of that server straight away, with `actions: [{ tool, arguments }, …]`. The user reads the whole list there, and can refuse some of its actions.
+3. **Make every approved call**, with exactly the arguments you listed plus the `batchId`, within 15 minutes. The answer of `approve_batch` says which ones they are, and what to do with the others.
+
+An action that changes after that (another title, another folder) is approved again, on its own or in a new batch.
+
+A call that needs the result of another (assigning a task you are creating, moving a file you are uploading) goes in a second batch, with the identifiers the first one gave.
+
+A batch is for one server and one session: one for Projects, another for Drive.
+
+Mail's `batch_*` tools (`batch_move`, `batch_mark_read`…) are one write on several e-mails, and ask once already.

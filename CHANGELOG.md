@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - Twake Drive and Twake Chat give a file of up to 20 MiB through the gateway (`TWAKE_DRIVE_MAX_FILE_MIB`, `MATRIX_MAX_FILE_MIB`); your agents keep the servers' own limit, 5 MiB. The gateway reads an answer of up to 32 MiB from a server it starts: past 10 MiB, the connection closed, and the server with it.
+- The `twake-batch-approval` skill sends the agent straight to `approve_batch`. It had the agent ask you in the conversation first, then the server asked for the same list: you answered twice.
 
 ## [0.16.1] - 2027-01-02
 

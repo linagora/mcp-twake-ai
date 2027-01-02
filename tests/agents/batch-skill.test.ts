@@ -1,6 +1,7 @@
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { applyAgent, createAdapters } from '../../src/agents/index.js';
 import { planEntries, wantedEntries } from '../../src/agents/entries.js';
 import { BATCH_SKILL_DIR, batchSkillText } from '../../src/agents/skill.js';
@@ -57,8 +58,11 @@ async function agents() {
 describe('the twake-batch-approval skill', () => {
   it('ships the skill with mcp-twake-ai', async () => {
     const text = await batchSkillText();
-    expect(text).toMatch(/^---\nname: twake-batch-approval\n/);
-    expect(text).toContain('approve_batch');
+    // the agents read its first lines as YAML, where a colon in the description would end it
+    const { name, description } = parse(text.split('---\n')[1]) as Record<string, string>;
+    expect(name).toBe('twake-batch-approval');
+    expect(description).toMatch(/^Use before making 3 or more writes .* approve_batch\.$/);
+    expect(text).toContain('**Call `approve_batch`** of that server straight away');
     const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as { files: string[] };
     expect(pkg.files).toContain('skills');
   });

@@ -24,7 +24,7 @@ You type your email address and sign in once at your Twake.ai identity provider.
 It also gives you:
 
 - **The servers' command line, with your sign-in**: `mcp-twake-ai call <service> <tool>` and `mcp-twake-ai tools <service>` run the tools of the servers you installed from a terminal or a script. A write you type in a terminal is approved without a question (`--i` asks first); a write started by an agent is refused, since agents write through their MCP tools, which ask you; without a terminal (cron), a write needs `--yes --as <name>`, for a name you allowed once in a terminal with `mcp-twake-ai allow-unattended <name>` (see [From the command line](#from-the-command-line-tools-and-call)).
-- **One approval for a series of writes**: `setup` installs the `twake-batch-approval` skill for Claude Code and Hermes. Before several writes, the agent asks you once for the exact list with the servers' `approve_batch`, then makes each listed call without another question, once, within 15 minutes; anything not in the list asks as usual (see [Use it from Claude Code](#use-it-from-claude-code)).
+- **One approval for a series of writes**: `setup` installs the `twake-batch-approval` skill for Claude Code and Hermes. For three writes or more, the agent asks you once for the exact list with the servers' `approve_batch`; in Claude Code, each action of the list has its own yes or no. It then makes each approved call without another question, once, within 15 minutes; anything else asks as usual (see [Use it from Claude Code](#use-it-from-claude-code)).
 - **One Twake Chat server per agent**: every client of an agent (two Claude Code windows, the Hermes gateway, `mcp-twake-ai call chat`) joins the Chat server the first one started, so they use Chat at the same time on one device; it stops after 10 minutes without a client (see [One Twake Chat server per agent](#check-sign-out-uninstall)).
 
 ## Part of Twake.ai
@@ -120,7 +120,7 @@ More to try:
 - "Which tasks are due this week in the Website project?"
 - "Post the meeting notes in the #team room."
 
-`setup` also installs the `twake-batch-approval` skill (in `~/.claude/skills/`, and in Hermes' `skills/` folder): before a series of writes (several tasks, uploads, drafts…), the agent proposes one approval for the exact list (`approve_batch`), then makes each call without another question; anything not in the list asks as usual. `uninstall` removes it, unless you changed it.
+`setup` also installs the `twake-batch-approval` skill (in `~/.claude/skills/`, and in Hermes' `skills/` folder): for three writes or more (several tasks, uploads, drafts…), the agent has you approve the exact list once (`approve_batch`), then makes each approved call without another question; anything else asks as usual. `uninstall` removes it, unless you changed it.
 
 ## Commands
 
